@@ -211,6 +211,10 @@ class FundamentalsService:
                 break
         if result is None:
             if last_exc is not None:
+                try:
+                    setattr(last_exc, "fallback_codes", tuple(dict.fromkeys(codes)))
+                except (AttributeError, TypeError):
+                    pass
                 raise last_exc
             return None
         previos = tuple(dict.fromkeys(codes))

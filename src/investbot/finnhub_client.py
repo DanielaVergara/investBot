@@ -16,6 +16,7 @@ una excepción cruda propagada.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -162,6 +163,19 @@ FINNHUB_CODES = frozenset(
     }
 )
 
+RATIO_KEYS: list[str] = [
+    "peTTM",
+    "psTTM",
+    "epsTTM",
+    "revenuePerShareTTM",
+    "netProfitMarginTTM",
+    "roeTTM",
+    "dividendYieldIndicatedAnnual",
+]
+_RATIO_KEYS_MAX = 8  # maximo de claves extra en get_metric(extras=True)
+
+_BRK_RE = re.compile(r"[A-Z]{1,5}-[A-Z]", re.ASCII)
+
 RATE_PER_MINUTE = 50  # por debajo de los 60/min del plan gratuito (NO VERIFICADO)
 RATE_WINDOW_SECONDS = 60.0
 RATE_MAX_WAIT_SECONDS = 15.0  # 4.4: espera máxima por token del bucket
@@ -182,6 +196,22 @@ _TRANSIENT = "transitorio"
 _SYMBOL_RE = re.compile(r"[A-Z0-9]{1,6}(?:[.-][A-Z0-9]{1,2})?", re.ASCII)
 _CURRENCY_RE = re.compile(r"[A-Z]{3}", re.ASCII)
 _MAX_NAME_CHARS = 100
+
+# R2 (SDD_resolver_ticker_gratuito.md 4.3 / 18.2.2): `/search`. Constantes congeladas.
+SEARCH_EXCHANGE = "US"  # constante del codigo, nunca entrada del usuario
+SEARCH_MAX_BYTES = 256 * 1024  # cuerpo DECODIFICADO
+SEARCH_MAX_ITEMS = 25  # items procesados (contados antes de filtrar)
+SEARCH_MAX_RESULTS = 10  # items devueltos
+SEARCH_MAX_QUERY_CHARS = 60
+_MAX_TYPE_CHARS = 40
+# Identico a `query_handler._TICKER_CALLBACK_RE` (el simbolo ira a `callback_data`).
+_CALLBACK_SYMBOL_RE = re.compile(r"^[A-Za-z0-9.\-]{1,10}$")
+# `type` de Finnhub (casefold). Valores reales NO VERIFICADOS (H-RT-1): spec patch si difieren.
+FUND_TYPES = frozenset(
+    {"etp", "etf", "etn", "fund", "mutual fund", "open-end fund", "closed-end fund"}
+)
+DISCARDED_TYPES = frozenset({"right", "warrant", "unit"})  # ruido de SPACs
+_DIGITS_RE = re.compile(r"[0-9]{1,18}", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -349,6 +379,51 @@ def _clean_text(value: Any) -> Optional[str]:
     return text or None
 
 
+class _BodyTooLarge(Exception):
+    """Cuerpo de `/search` por encima del tope (interno; nunca sale del modulo)."""
+
+
+async def _read_capped(
+    client: httpx.AsyncClient,
+    api_key: str,
+    endpoint: str,
+    params: dict[str, str],
+    timeout: float,
+    max_bytes: int,
+) -> tuple[int, bytes]:
+    """GET en streaming: `(status, cuerpo)`. Solo lee el cuerpo con 200; corta con
+    `_BodyTooLarge` en cuanto `Content-Length` o el acumulado DECODIFICADO superan
+    `max_bytes` (deja de iterar: no baja el resto). Nunca `aiter_raw`."""
+    async with client.stream(
+        "GET",
+        f"{BASE_URL}{endpoint}",
+        params=params,
+        headers={"X-Finnhub-Token": api_key},  # CS-RT-3: solo por header
+        timeout=timeout,
+        follow_redirects=False,
+    ) as response:
+        status = response.status_code
+        if status != 200:
+            return status, b""
+        declared = response.headers.get("content-length", "")
+        if _DIGITS_RE.fullmatch(declared) and int(declared) > max_bytes:
+            raise _BodyTooLarge
+        received = bytearray()
+        async for chunk in response.aiter_bytes():
+            received += chunk
+            if len(received) > max_bytes:
+                raise _BodyTooLarge
+        return status, bytes(received)
+
+
+def _loads_capped(body: bytes) -> Any:
+    """`json.loads` donde un JSON anidado hasta `RecursionError` cuenta como roto."""
+    try:
+        return json.loads(body)
+    except RecursionError:
+        raise ValueError("JSON demasiado anidado") from None
+
+
 async def _guarded_get(
     client: httpx.AsyncClient,
     api_key: Any,
@@ -356,10 +431,18 @@ async def _guarded_get(
     params: dict[str, str],
     budget: Optional[QueryBudget],
     accept: type = dict,
+    *,
+    max_bytes: Optional[int] = None,
 ) -> tuple[Any, Optional[str]]:
     """GET protegido: opt-in, presupuesto, breaker, tasa. Devuelve `(payload,
     None)` o `(None, código)` para toda degradación a N/D. Lanza `FinnhubError`
-    sanitizado ante un fallo real de HTTP/red (que además alimenta el breaker)."""
+    sanitizado ante un fallo real de HTTP/red (que además alimenta el breaker).
+
+    `max_bytes` (R2, CS-RT-15): con `None` el camino es el de siempre
+    (`client.get` + `response.json()`). Con un valor se lee en streaming con
+    `aiter_bytes` (bytes DECODIFICADOS), se corta si `Content-Length` o el
+    acumulado superan el tope, y todo el intercambio tiene un plazo total
+    (`asyncio.wait_for`) igual a lo que queda del presupuesto."""
     if not _valid_key(api_key):
         return None, CODE_NO_KEY
     gate = gate_for(client)
@@ -376,26 +459,41 @@ async def _guarded_get(
         remaining = budget.remaining()
         if remaining <= 0:
             return None, CODE_BUDGET
+        body: Optional[bytes] = None
         try:
-            response = await client.get(
-                f"{BASE_URL}{endpoint}",
-                params=params,
-                # CS-19 (b): el token va por header, nunca en la URL ni en logs.
-                headers={"X-Finnhub-Token": api_key},
-                timeout=min(DEFAULT_TIMEOUT, remaining),
-                follow_redirects=False,
-            )
-        except httpx.TimeoutException:
+            if max_bytes is None:
+                response = await client.get(
+                    f"{BASE_URL}{endpoint}",
+                    params=params,
+                    # CS-19 (b): el token va por header, nunca en la URL ni en logs.
+                    headers={"X-Finnhub-Token": api_key},
+                    timeout=min(DEFAULT_TIMEOUT, remaining),
+                    follow_redirects=False,
+                )
+                status = response.status_code
+            else:
+                status, body = await asyncio.wait_for(
+                    _read_capped(
+                        client, api_key, endpoint, params, min(DEFAULT_TIMEOUT, remaining), max_bytes
+                    ),
+                    remaining,
+                )
+        except (httpx.TimeoutException, asyncio.TimeoutError):
             outcome = _TRANSIENT
             logger.warning("Finnhub timeout — endpoint=%s", endpoint)
             raise FinnhubError("Finnhub no respondió a tiempo.", CODE_UNAVAILABLE) from None
-        except httpx.RequestError:
+        except _BodyTooLarge:
+            outcome = _TRANSIENT
+            logger.warning("Finnhub respuesta excede el tope — endpoint=%s", endpoint)
+            raise FinnhubError(
+                "Finnhub devolvió una respuesta demasiado grande.", CODE_UNAVAILABLE
+            ) from None
+        except httpx.HTTPError:
             outcome = _TRANSIENT
             logger.warning("Finnhub error de red — endpoint=%s", endpoint)
             raise FinnhubError(
                 "No pude conectarme a Finnhub ahora mismo.", CODE_UNAVAILABLE
             ) from None
-        status = response.status_code
         if status in _BLOCKING_STATUSES:
             outcome = _BLOCK
             logger.warning("Finnhub rechazó la consulta — endpoint=%s status=%s", endpoint, status)
@@ -407,7 +505,7 @@ async def _guarded_get(
                 f"Finnhub respondió con un error ({status}).", CODE_UNAVAILABLE
             ) from None
         try:
-            data: Any = response.json()
+            data: Any = response.json() if body is None else _loads_capped(body)
         except ValueError:
             outcome = _TRANSIENT
             logger.warning("Finnhub respuesta no-JSON — endpoint=%s", endpoint)
@@ -430,12 +528,39 @@ async def get_quote(
     budget: Optional[QueryBudget] = None,
 ) -> FinnhubReply:
     """`/quote` -> `{"price": c, "timestamp": t}`. `c <= 0` o ausente = sin dato
-    (`sin_dato`); `t == 0`, de más de 5 días o futuro lejano = `cotizacion_desactualizada`.
-    Claves (NO VERIFICADAS contra la API real): `c`, `t`."""
+    (`sin_dato`); `t == 0`, de mas de 5 dias o futuro lejano =
+    `cotizacion_desactualizada`. Claves (NO VERIFICADAS contra la API real): `c`, `t`.
+
+    Reintento BRK (D-SB-6): si `sym` cumple `[A-Z]{1,5}-[A-Z]` y la primera
+    consulta daria `sin_dato` (payload no dict o `c` ausente/<=0), se hace UNA
+    peticion adicional con la forma con punto (`BRK-B` -> `BRK.B`). Si acierta
+    (`c > 0`), el dict de datos lleva `"symbol": sym_punto`; si falla, se
+    retorna el resultado original. No reintenta ante `c > 0` con `t` viejo,
+    `FinnhubError`, `limite_de_tasa`, `finnhub_rechazado`, `circuito_abierto`
+    ni `presupuesto_agotado`."""
     sym = _valid_symbol(symbol)
     if sym is None:
         return _nd(CODE_NO_DATA)
     payload, code = await _guarded_get(client, api_key, "/quote", {"symbol": sym}, budget)
+    # BRK retry: solo ante sin_dato (payload no dict o c ausente/<=0)
+    _is_no_data = (payload is None and code == CODE_NO_DATA) or (
+        payload is not None and _positive(payload.get("c")) is None
+    )
+    if _is_no_data and _BRK_RE.fullmatch(sym):
+        sym_dot = sym.replace("-", ".", 1)
+        payload2, _code2 = await _guarded_get(
+            client, api_key, "/quote", {"symbol": sym_dot}, budget
+        )
+        if payload2 is not None:
+            price2 = _positive(payload2.get("c"))
+            if price2 is not None:
+                stamp2 = _positive(payload2.get("t"))
+                age2 = gate_for(client).wall() - stamp2 if stamp2 is not None else None
+                if age2 is None or age2 > QUOTE_MAX_AGE_SECONDS or age2 < -QUOTE_MAX_FUTURE_SECONDS:
+                    return _nd(CODE_STALE_QUOTE)
+                return FinnhubReply(
+                    {"price": price2, "timestamp": int(stamp2), "symbol": sym_dot}, None
+                )
     if payload is None:
         return _nd(code or CODE_NO_DATA)
     price = _positive(payload.get("c"))
@@ -455,13 +580,17 @@ async def get_profile2(
     *,
     price: Optional[float] = None,
     budget: Optional[QueryBudget] = None,
+    extras: bool = False,
 ) -> FinnhubReply:
     """`/stock/profile2` -> `{companyName, currency, marketCap, sharesOutstanding,
     marketCapCode}` (CS-27). `marketCap` (USD) es `None` si `currency != "USD"` o
     si difiere más de 25% de `price x shareOutstanding` (solo comprobable cuando
     se pasa `price` y hay acciones); `marketCapCode` dice por qué. `finnhubIndustry`
-    NO se devuelve (taxonomía propia, no GICS). Claves NO VERIFICADAS: `name`,
-    `currency`, `marketCapitalization` (millones), `shareOutstanding` (millones)."""
+    NO se devuelve (taxonomia propia, no GICS) salvo via `extras=True` (D-SB-8).
+    Con `extras=True` agrega `country` (ISO-2 validado) e `industry` (de
+    `finnhubIndustry`, sanitizado). SIN peticion adicional. Claves NO VERIFICADAS:
+    `name`, `currency`, `marketCapitalization` (millones), `shareOutstanding`
+    (millones), `country`, `finnhubIndustry`."""
     sym = _valid_symbol(symbol)
     if sym is None:
         return _nd(CODE_NO_DATA)
@@ -484,16 +613,27 @@ async def get_profile2(
         implied = price * shares_m * 1e6
         if abs(market_cap - implied) / implied > MARKET_CAP_TOLERANCE:
             market_cap, cap_code = None, CODE_CAP_INCOHERENT
-    return FinnhubReply(
-        {
-            "companyName": name,
-            "currency": currency,
-            "marketCap": market_cap,
-            "sharesOutstanding": shares_m * 1e6 if shares_m is not None else None,
-            "marketCapCode": cap_code,
-        },
-        None,
-    )
+    data: dict = {
+        "companyName": name,
+        "currency": currency,
+        "marketCap": market_cap,
+        "sharesOutstanding": shares_m * 1e6 if shares_m is not None else None,
+        "marketCapCode": cap_code,
+    }
+    if extras:
+        from investbot.summary import sanitize_third_party_name as _sanitize  # noqa: PLC0415
+        country_raw = payload.get("country")
+        if isinstance(country_raw, str) and re.fullmatch(r"[A-Z]{2}", country_raw, re.ASCII):
+            data["country"] = country_raw
+        industry_raw = payload.get("finnhubIndustry")
+        if isinstance(industry_raw, str):
+            ind_clean = _clean_text(industry_raw)
+            if ind_clean is not None:
+                ind_60 = ind_clean[:60].rstrip()
+                ind_sanitized = _sanitize(ind_60)
+                if ind_sanitized:
+                    data["industry"] = ind_sanitized
+    return FinnhubReply(data, None)
 
 
 async def get_metric(
@@ -502,11 +642,14 @@ async def get_metric(
     symbol: str,
     *,
     budget: Optional[QueryBudget] = None,
+    extras: bool = False,
 ) -> FinnhubReply:
     """`/stock/metric?metric=all` -> `{beta, yearHigh, yearLow}` (los ausentes,
     `None`). `yearHigh`/`yearLow` exigen ser positivos y `low <= high`. Claves
     NO VERIFICADAS contra la API real: `metric.beta`, `metric.52WeekHigh`,
-    `metric.52WeekLow` (sample del swagger). `peTTM` y demás no se usan."""
+    `metric.52WeekLow` (sample del swagger). Con `extras=True` agrega hasta 8
+    claves de `RATIO_KEYS` que sean numericas finitas y no bool (D-SB-8). SIN
+    peticion adicional."""
     sym = _valid_symbol(symbol)
     if sym is None:
         return _nd(CODE_NO_DATA)
@@ -523,4 +666,100 @@ async def get_metric(
         high = low = None
     if beta is None and high is None:
         return _nd(CODE_NO_DATA)
-    return FinnhubReply({"beta": beta, "yearHigh": high, "yearLow": low}, None)
+    data: dict = {"beta": beta, "yearHigh": high, "yearLow": low}
+    if extras:
+        count = 0
+        for key in RATIO_KEYS:
+            if count >= _RATIO_KEYS_MAX:
+                break
+            v = metric.get(key)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                continue
+            if not math.isfinite(v):
+                continue
+            data[key] = v
+            count += 1
+    return FinnhubReply(data, None)
+
+
+def _search_item(item: Any) -> Optional[dict[str, Any]]:
+    """Un item de `/search` validado, o `None` si no sirve (nada de la red se usa
+    sin validar). `type` (<= 40, solo para clasificar con `casefold()` contra `FUND_TYPES`)
+    y `description` (<= 100) pasan por `_clean_text`."""
+    if not isinstance(item, dict):
+        return None
+    symbol = item.get("symbol")
+    if not (
+        isinstance(symbol, str)
+        and symbol.isascii()
+        and _SYMBOL_RE.fullmatch(symbol)
+        and _CALLBACK_SYMBOL_RE.fullmatch(symbol)
+    ):
+        return None
+    raw_type = item.get("type")
+    type_ = _clean_text(raw_type[:_MAX_TYPE_CHARS]) if isinstance(raw_type, str) else None
+    if type_ is not None and type_.casefold() in DISCARDED_TYPES:
+        return None
+    return {"symbol": symbol, "description": _clean_text(item.get("description")), "type": type_}
+
+
+async def search_symbols(
+    client: httpx.AsyncClient,
+    api_key: Optional[str],
+    query: str,
+    *,
+    budget: Optional[QueryBudget] = None,
+    max_results: int = SEARCH_MAX_RESULTS,
+) -> FinnhubReply:
+    """`GET /search?q=<query>&exchange=US` (R2, 4.3 / 18.2.2). Pasa por
+    `_guarded_get` (opt-in por key, presupuesto, breaker/kill-switch, tasa,
+    header `X-Finnhub-Token`) con tope de 256 KiB decodificados.
+
+    `data = {"results": [{"symbol", "description", "type"}], "truncated"}`.
+    Revalida `query` (1..60 caracteres, sin categoria `C*`): si no cumple devuelve
+    `sin_dato` sin red. `result` ausente o no lista = `sin_dato` (degradacion);
+    `{"count": 0, "result": []}` = corrio bien (`results == []`). Procesa a lo sumo
+    25 items (contados antes de filtrar), descarta right/warrant/unit, deduplica por
+    simbolo canonico (`.` = `-`) conservando el orden de Finnhub y devuelve a lo
+    sumo `max_results`. Un fallo real de HTTP/red/tope se devuelve como
+    `FinnhubReply(None, codigo)` (el breaker ya quedo alimentado). Estructura de
+    la respuesta NO VERIFICADA contra la API real (H-RT-1)."""
+    if (
+        not isinstance(query, str)
+        or not 1 <= len(query) <= SEARCH_MAX_QUERY_CHARS
+        or any(unicodedata.category(ch)[0] == "C" for ch in query)
+    ):
+        return _nd(CODE_NO_DATA)
+    try:
+        payload, code = await _guarded_get(
+            client,
+            api_key,
+            "/search",
+            {"q": query, "exchange": SEARCH_EXCHANGE},
+            budget,
+            max_bytes=SEARCH_MAX_BYTES,
+        )
+    except FinnhubError as exc:
+        return _nd(exc.code or CODE_UNAVAILABLE)
+    if payload is None:
+        return _nd(code or CODE_NO_DATA)
+    raw = payload.get("result")
+    if not isinstance(raw, list):
+        return _nd(CODE_NO_DATA)
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    valid = 0
+    for item in raw[:SEARCH_MAX_ITEMS]:
+        parsed = _search_item(item)
+        if parsed is None:
+            continue
+        canonical = parsed["symbol"].replace(".", "-")
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        valid += 1
+        if valid <= max_results:
+            results.append(parsed)
+    truncated = len(raw) > SEARCH_MAX_ITEMS or valid > max_results
+    logger.info("Finnhub respuesta — endpoint=/search resultados=%d", len(results))
+    return FinnhubReply({"results": results, "truncated": truncated}, None)

@@ -27,6 +27,7 @@ import re
 import time
 import weakref
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
@@ -35,6 +36,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+FUNDS_URL = "https://www.sec.gov/files/company_tickers_mf.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik10}.json"
 COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik10}.json"
 DEFAULT_TIMEOUT = 10.0
@@ -45,6 +47,7 @@ _ALLOWED_HOSTS = frozenset({"data.sec.gov", "www.sec.gov"})  # CS-1: lista cerra
 _MAX_BYTES_FACTS = 12 * 1024 * 1024
 _MAX_BYTES_SUBMISSIONS = 4 * 1024 * 1024
 _MAX_BYTES_TICKERS = 2 * 1024 * 1024
+_MAX_BYTES_FUNDS = 2 * 1024 * 1024  # C-5: el archivo real mide ~1,3 MB (BL-10 si lo supera)
 _CHUNK_SIZE = 65536
 
 _CACHE_TTL_HOURS = 24  # mapeo ticker->CIK cambia muy poco; evita re-descargar
@@ -53,6 +56,13 @@ _STALE_MAP_MAX = timedelta(days=7)
 _MAP_RETRY_SECONDS = 300.0  # CS-18: tras un refresco fallido con mapa previo
 _MIN_ENTRADAS_REFRESCO = 1000  # QB-1 refinado: solo protege a un mapa previo grande
 _MAX_ENTRADAS_MAPA = 50_000
+_MAX_ENTRADAS_FONDOS = 100_000
+_MIN_ENTRADAS_FONDOS = 1000  # protege solo a un mapa previo grande (como _MIN_ENTRADAS_REFRESCO)
+_FUND_RETRY_SECONDS = 300.0  # CS-RT-19: tras un fallo de descarga, con y sin mapa previo
+_FUND_SYMBOL_FIELDS = ("symbol", "ticker")
+_FUND_DEFAULT_SYMBOL_INDEX = 3  # [cik, seriesId, classId, symbol]
+_FUND_DEFAULT_CIK_INDEX = 0
+_FUND_MIN_ROW_LEN = 4
 
 _RATE_PER_SECOND = 8
 _RATE_WINDOW = 1.0
@@ -83,6 +93,10 @@ _CIK_MAX = 9_999_999_999
 
 _ticker_cik_cache: dict[str, str] = {}
 _cache_loaded_at: Optional[datetime] = None
+
+# Mapa de fondos/ETFs (`company_tickers_mf.json`): solo tickers normalizados, en memoria.
+_funds_cache: frozenset[str] = frozenset()
+_funds_loaded_at: Optional[datetime] = None
 
 
 class SecEdgarError(Exception):
@@ -118,6 +132,8 @@ class SecGate:
         self.inflight: dict[Any, asyncio.Future] = {}
         self.map_retry_at: Optional[float] = None
         self.map_rejected = 0
+        self.fund_retry_at: Optional[float] = None
+        self.fund_rejected = 0
 
     # --- limitador: nunca más de 8 inicios en cualquier ventana de 1 s -------
     async def acquire(self) -> None:
@@ -181,6 +197,9 @@ class SecGate:
     # --- temporizador de refresco del mapa -----------------------------------
     def map_retry_pending(self) -> bool:
         return self.map_retry_at is not None and self.now() < self.map_retry_at
+
+    def fund_retry_pending(self) -> bool:
+        return self.fund_retry_at is not None and self.now() < self.fund_retry_at
 
 
 _GATES: "weakref.WeakKeyDictionary[httpx.AsyncClient, SecGate]" = weakref.WeakKeyDictionary()
@@ -488,3 +507,122 @@ async def get_company_facts(
         if exc.code == _NOT_FOUND:
             raise SecEdgarError("SEC EDGAR no tiene datos para esa empresa.", CODE_NO_FACTS) from None
         raise
+
+
+# --- mapa de fondos/ETFs (SDD_resolver_ticker_gratuito.md, 4.2 + C-5) -----------
+
+
+@dataclass(frozen=True)
+class TickerLookup:
+    cik: Optional[str]  # CIK10 si esta en company_tickers
+    is_fund: bool  # True solo si esta en mf Y NO en company_tickers
+    funds_known: bool  # False si el mapa de fondos no pudo cargarse (desconocido != "no es fondo")
+
+
+def _fund_indexes(data: dict) -> tuple[int, int]:
+    """(indice del simbolo, indice del CIK). Tolerante a `fields` (lista de
+    nombres); sin `fields` utilizable se usa la forma posicional documentada."""
+    fields = data.get("fields")
+    if not isinstance(fields, list):
+        return _FUND_DEFAULT_SYMBOL_INDEX, _FUND_DEFAULT_CIK_INDEX
+    names = [f.casefold() if isinstance(f, str) else None for f in fields]
+    sym = next(
+        (names.index(n) for n in _FUND_SYMBOL_FIELDS if n in names), _FUND_DEFAULT_SYMBOL_INDEX
+    )
+    cik = names.index("cik") if "cik" in names else _FUND_DEFAULT_CIK_INDEX
+    return sym, cik
+
+
+def _validate_fund_map(data: Any) -> tuple[frozenset[str], int]:
+    """Valida cada fila de `company_tickers_mf.json` (dato de red no confiable,
+    estilo CS-14). Devuelve (tickers normalizados, filas descartadas). Nunca
+    lanza: un `data` ausente o que no es lista da un conjunto vacio (el llamador
+    decide si eso es un error)."""
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return frozenset(), 0
+    sym_i, cik_i = _fund_indexes(data)
+    nuevo: set[str] = set()
+    rejected = max(0, len(rows) - _MAX_ENTRADAS_FONDOS)
+    for row in itertools.islice(rows, _MAX_ENTRADAS_FONDOS):
+        if not isinstance(row, list) or len(row) < max(_FUND_MIN_ROW_LEN, sym_i + 1, cik_i + 1):
+            rejected += 1
+            continue
+        ticker = _normalize_ticker(row[sym_i])
+        # El CIK no forma ninguna URL, pero se revalida igual (dato no confiable).
+        if ticker is None or _valid_cik(row[cik_i]) is None:
+            rejected += 1
+            continue
+        nuevo.add(ticker)
+    return frozenset(nuevo), rejected
+
+
+async def _refresh_funds(client: httpx.AsyncClient, user_agent: str) -> None:
+    global _funds_cache, _funds_loaded_at
+    gate = gate_for(client)
+    try:
+        # Mismo semaforo que las descargas grandes (una descarga+parseo a la vez);
+        # un 403/429 abre el breaker `sec_edgar` compartido con los estados de EDGAR.
+        data = await _get_json(
+            client, FUNDS_URL, user_agent, max_bytes=_MAX_BYTES_FUNDS, sem=gate.facts_sem
+        )
+    except SecEdgarError as exc:
+        if exc.code == CODE_TOO_BIG:
+            logger.warning("SEC EDGAR mapa de fondos supera el tope de bytes; se conserva el previo.")
+        raise
+    nuevo, rejected = _validate_fund_map(data)
+    gate.fund_rejected = rejected
+    if rejected:
+        logger.info("SEC EDGAR mapa de fondos: %s filas descartadas.", rejected)
+    previas = len(_funds_cache) if _funds_loaded_at is not None else 0
+    if previas >= _MIN_ENTRADAS_FONDOS and len(nuevo) < _MIN_ENTRADAS_FONDOS:
+        raise SecEdgarError("SEC EDGAR devolvió un mapa de fondos incompleto.", CODE_UNEXPECTED)
+    if not nuevo:
+        raise SecEdgarError("SEC EDGAR devolvió un mapa de fondos vacío.", CODE_UNEXPECTED)
+    _funds_cache = nuevo
+    _funds_loaded_at = datetime.now(timezone.utc)
+
+
+async def _ensure_funds_cache(client: httpx.AsyncClient, user_agent: str) -> bool:
+    """True si hay un mapa de fondos utilizable (fresco, o previo de hasta 7 dias
+    si el refresco falla); False = desconocido. Nunca lanza."""
+    now = datetime.now(timezone.utc)
+    if _funds_loaded_at and (now - _funds_loaded_at) < timedelta(hours=_CACHE_TTL_HOURS):
+        return True
+    gate = gate_for(client)
+    sirve_viejo = (
+        _funds_loaded_at is not None
+        and bool(_funds_cache)
+        and (now - _funds_loaded_at) <= _STALE_MAP_MAX
+    )
+    if gate.fund_retry_pending():  # con y sin mapa previo
+        return sirve_viejo
+    try:
+        await gate.single_flight("funds", lambda: _refresh_funds(client, user_agent))
+    except SecEdgarError:
+        gate.fund_retry_at = gate.now() + _FUND_RETRY_SECONDS
+        return sirve_viejo
+    gate.fund_retry_at = None
+    return True
+
+
+async def lookup_ticker(
+    client: httpx.AsyncClient, user_agent: str, ticker: str
+) -> TickerLookup:
+    """Clasifica `ticker` contra los mapas de la SEC. Nunca lanza. Forma invalida:
+    cero peticiones. Empresa (CIK en company_tickers) gana sobre fondo y no
+    descarga el mapa de fondos. Si el mapa de empresas no esta disponible no se
+    puede afirmar nada: (None, False, False)."""
+    normalizado = _normalize_ticker(ticker)
+    if normalizado is None:
+        return TickerLookup(None, False, False)
+    try:
+        await _ensure_ticker_cache(client, user_agent)
+    except SecEdgarError:
+        return TickerLookup(None, False, False)
+    cik = _ticker_cik_cache.get(normalizado)
+    if cik is not None:
+        return TickerLookup(cik, False, True)
+    if not await _ensure_funds_cache(client, user_agent):
+        return TickerLookup(None, False, False)
+    return TickerLookup(None, normalizado in _funds_cache, True)

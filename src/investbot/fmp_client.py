@@ -42,6 +42,14 @@ class FMPError(Exception):
     """Error sanitizado de FMP — nunca incluye la URL ni la API key."""
 
 
+class FMPSymbolPremiumError(FMPError):
+    """402 de "símbolo puntual no disponible" (subclase; mismo `str` que HEAD)."""
+
+
+class FMPQuotaError(FMPError):
+    """429: cupo diario agotado (subclase; mismo `str` que HEAD)."""
+
+
 def _is_symbol_premium_402(body_text: Optional[str]) -> bool:
     """True si el body de un 402 corresponde al sub-caso "símbolo puntual no
     disponible en el plan gratuito" (confirmado con `curl` real para
@@ -81,10 +89,10 @@ async def _get(
         status = exc.response.status_code
         logger.warning("FMP error HTTP — endpoint=%s status=%s", endpoint_label, status)
         if status == 429:
-            raise FMPError(
+            raise FMPQuotaError(
                 "Parece que se acabó el cupo diario de FMP (250 requests/día "
                 "del plan gratuito). Intenta mañana."
-            )
+            ) from None
         if status in (401, 403):
             raise FMPError(
                 "La API key de FMP parece inválida o vencida. Revisa la "
@@ -110,10 +118,10 @@ async def _get(
             if es_simbolo_premium:
                 symbol = params.get("symbol")
                 ticker_txt = f"El ticker {symbol}" if symbol else "Este ticker"
-                raise FMPError(
+                raise FMPSymbolPremiumError(
                     f"{ticker_txt} no está disponible en el plan gratuito de "
                     "FMP para esta consulta. Prueba con otro ticker."
-                )
+                ) from None
         raise FMPError(f"FMP respondió con un error ({status}). Intenta más tarde.")
     except httpx.RequestError:
         logger.warning("FMP error de red — endpoint=%s", endpoint_label)

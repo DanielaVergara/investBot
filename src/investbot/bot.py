@@ -30,6 +30,7 @@ from investbot import (
     query_handler,
     sec_edgar_client,
     security,
+    symbol_resolver,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,24 @@ _SEC_UA_RE = re.compile(
     re.ASCII,
 )
 _SEC_UA_PLACEHOLDER_DOMAIN_SUFFIXES = ("example.com", "example.org", "ejemplo.com", "localhost")
+
+
+FINNHUB_SEARCH_ENV = "INVESTBOT_FINNHUB_SEARCH"
+
+
+def _finnhub_search_enabled() -> bool:
+    """Kill-switch granular de la búsqueda de Finnhub (SDD_resolver_ticker_gratuito.md,
+    C-4/CS-RT-17): falla CERRADO. `strip().casefold()`: ausente/vacío/`on` activa,
+    `off` apaga, cualquier otro valor apaga y deja un `warning` fijo sin el valor."""
+    value = os.environ.get(FINNHUB_SEARCH_ENV, "").strip().casefold()
+    if value in ("", "on"):
+        return True
+    if value != "off":
+        logger.warning(
+            "INVESTBOT_FINNHUB_SEARCH con un valor no reconocido: la búsqueda de "
+            "Finnhub queda desactivada (usá vacío/on para activarla u off para apagarla)."
+        )
+    return False
 
 
 def _valid_finnhub_key(key: str) -> bool:
@@ -173,6 +192,18 @@ def build_application(
             fred_http=fred_http,
             fred_api_key=fred_api_key,
         )
+    # R3b (SDD_resolver_ticker_gratuito.md 4.10): resolver SEC -> Finnhub /search
+    # -> FMP. Finnhub solo con key válida; SEC solo con UA válido; las claves y el
+    # UA quedan privados en el resolver (su `repr` no los muestra).
+    resolver = symbol_resolver.SymbolResolver(
+        fmp_http=fmp_http,
+        fmp_api_key=fmp_api_key,
+        finnhub_http=finnhub_http if finnhub_api_key else None,
+        finnhub_api_key=finnhub_api_key,
+        sec_http=sec_edgar_http if sec_edgar_user_agent else None,
+        sec_user_agent=sec_edgar_user_agent,
+        finnhub_search=_finnhub_search_enabled(),
+    )
     clients = query_handler.Clients(
         fmp_http=fmp_http,
         fred_http=fred_http,
@@ -187,6 +218,7 @@ def build_application(
         gemini_config=gemini_config,
         fundamentals=fundamentals_service,
         market_data=market_service,
+        resolver=resolver,
     )
     rate_limiter = security.InMemoryRateLimiter(max_requests=10, window_seconds=60.0)
 

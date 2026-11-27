@@ -41,7 +41,8 @@ Endpoints de datos crudos usados (todos gratuitos):
 - `/cash-flow-statement` — **trimestral primero**, con el mismo fallback
   anual condicional.
 - `/key-metrics` (anual — usado también para el PER de peers, ver más abajo)
-- `/search-symbol` (resolución nombre → ticker)
+- `/search-symbol` (resolución nombre → ticker; solo como último respaldo,
+  ver "Búsqueda por nombre y fichas de ETF/fondo")
 
 Los 3 endpoints trimestrales están **confirmados con `curl` real** contra el
 plan gratuito (`period=quarter`, sin 402) — ver
@@ -80,12 +81,12 @@ hasta 3 llamadas extra solo en el peor caso (las 3 fallan a la vez):
 | Llamada | Cantidad (camino típico) | Cantidad (peor caso — las 3 fuentes trimestrales fallan) | Endpoint |
 |---|---|---|---|
 | Datos propios del ticker | **6** | **9** | `/quote`, `/profile`, `/income-statement` (trimestral, TTM + historial), `/balance-sheet-statement` (trimestral), `/cash-flow-statement` (trimestral, TTM + historial), `/key-metrics` |
-| Resolución nombre→ticker (solo si no mandaste el ticker exacto) | 0-1 | 0-1 | `/search` |
+| Resolución nombre→ticker (solo si no mandaste el ticker exacto) | **0** | 0-1 | `/search-symbol` (último respaldo: solo si ni SEC ni Finnhub encontraron nada o no están disponibles) |
 | Peers para el modelo de Múltiplos | 3-5 | 3-5 | `/key-metrics` (anual) por peer — el "3-5" ahora es real: con Finnhub configurado y respondiendo, puede haber hasta 5 candidatos dinámicos (`MAX_PEERS_DINAMICOS`); sin Finnhub (o si no llega al mínimo de 3), son exactamente 3, los del respaldo fijo por sector. **Nota:** si de esos candidatos consultados menos de `MIN_PEERS_VALIDOS_PARA_MULTIPLOS` (2) devuelven un PER válido esta consulta, el modelo de Múltiplos se excluye directamente del promedio de Valor Justo Total (mismo tratamiento que el resto de exclusiones de datos insuficientes) — no se muestra un número calculado con una muestra de 1 solo peer, que podría no ser representativo del negocio (`SDD_calidad_peers_multiplos.md`). No agrega ninguna llamada adicional: el chequeo es sobre datos ya obtenidos. |
 | Contexto de mercado (VIX, no depende del ticker consultado) | 0 | 0 | El VIX **ya no viene de FMP** (ya no se usa `^VIX`): viene de FRED, proveedor aparte que no consume el cupo de FMP. Sin `FRED_API_KEY` el VIX queda N/D. |
 | **Total por consulta completa** | **10-13** | **13-16** | |
 
-*(Los totales de arriba son cotas conservadoras: ya no incluyen la llamada del VIX, y con EDGAR/Finnhub activos varias de las llamadas propias del ticker se sirven fuera de FMP, así que el consumo real de FMP es menor o igual.)*
+*(Los totales de arriba son cotas conservadoras: ya no incluyen la llamada del VIX, y con EDGAR/Finnhub activos varias de las llamadas propias del ticker se sirven fuera de FMP, así que el consumo real de FMP es menor o igual. La búsqueda por nombre ya no gasta una llamada de FMP en el camino feliz: un ticker conocido por la SEC no hace ninguna búsqueda y un nombre lo resuelve Finnhub primero.)*
 
 En el caso típico (las 3 fuentes trimestrales responden), el presupuesto de
 requests no cambia respecto a la versión anterior del bot: 10-13 por
@@ -164,6 +165,7 @@ nunca se mezclan dos fuentes para un mismo bloque en la misma consulta.
 | Sector | Tabla SIC → sector (código SIC que informa EDGAR) | sector de FMP |
 | Peers | Finnhub | lista fija por sector |
 | Eventos corporativos | SEC EDGAR (8-K) | se omite la sección |
+| Búsqueda por nombre o ticker | **SEC** (listas de tickers de empresas y de fondos/ETF, sin llamadas de búsqueda) → **Finnhub** `/search` (opt-in, solo EEUU) | FMP `/search-symbol` |
 
 - **Procedencia por bloque:** el mensaje indica de qué fuente salió cada bloque
   de datos de esa consulta.
@@ -175,6 +177,62 @@ nunca se mezclan dos fuentes para un mismo bloque en la misma consulta.
   50/200 días quedan N/D.
 - **Kill-switch:** dejar `SEC_EDGAR_USER_AGENT` o `FINNHUB_API_KEY` vacías
   desactiva esa capa (ver "Rollback" en Despliegue).
+
+## Búsqueda por nombre y fichas de ETF/fondo
+
+Cuando escribís algo que no es un ticker conocido, el bot lo busca en este
+orden y se queda con la primera fuente que encuentra algo:
+
+1. **SEC** (requiere `SEC_EDGAR_USER_AGENT`): las listas públicas de tickers de
+   empresas y de fondos/ETF (se
+   descargan una vez cada 24 horas; un ticker exacto no hace ninguna búsqueda).
+2. **Finnhub** `/search` (opt-in, requiere `FINNHUB_API_KEY`; solo mercados de
+   EEUU: NYSE, Nasdaq y sus ADR/ETF).
+3. **FMP** `/search-symbol`, solo como último respaldo.
+
+Si hay varias coincidencias, el bot te muestra hasta 5 botones para elegir.
+Si no encuentra nada, el mensaje te dice si la búsqueda ampliada corrió o no
+estuvo disponible.
+
+**ETF y fondos (por ejemplo `SMH`).** Un ETF o fondo no tiene estados
+financieros propios como una empresa, así que el bot no calcula Valor Justo,
+ratios ni pilares. En su lugar muestra una **ficha de mercado** con precio,
+rango de 52 semanas y beta (Finnhub, con respaldo FMP), un aviso fijo de que
+el análisis de empresa no aplica y el descargo de que son datos informativos.
+Límites de la ficha: sin estados financieros, sin análisis profundo, sin
+composición ni gastos del fondo, y un dato que ninguna fuente entrega se
+muestra como N/D (nunca como cero). No pregunta escenario ni ventana de
+historial y no usa Gemini. El comando `/avanzado` tampoco aplica a un
+ETF/fondo reconocido: responde que no corresponde, sin consultar datos de
+mercado. Si el bot no logra reconocer un instrumento como fondo, sigue el
+comportamiento de siempre.
+
+**Interruptor de la búsqueda de Finnhub:** `INVESTBOT_FINNHUB_SEARCH` en el
+`.env`. Vacío (o ausente) u `on` la deja activa; `off` la apaga, y cualquier
+otro valor (un error de tipeo, por ejemplo) también la apaga y deja un aviso
+fijo en el log de arranque. Apagarla solo desactiva la búsqueda por nombre de
+Finnhub: la ficha de un ETF reconocido por la SEC, la cotización y los peers
+siguen. Vaciar `FINNHUB_API_KEY` apaga todo Finnhub. Como el `.env` se lee al
+crear el contenedor, **cambiarlo exige**
+`docker compose -f docker-compose.prod.yml up -d --no-build --force-recreate`.
+
+## Ficha básica de respaldo
+
+Cuando un símbolo no puede analizarse en profundidad (empresa extranjera, fondo no cubierto
+por EDGAR, límite de uso de fuentes gratuitas), el bot responde con una **ficha básica** en
+lugar de un error:
+
+- Precio actual, rango de 52 semanas y beta (fuentes gratuitas de Finnhub y/o FMP)
+- Capitalización de mercado (solo en USD)
+- Sector o industria y país (si están disponibles)
+- Aviso explícito del motivo por el que no hay análisis completo
+
+Los motivos posibles son:
+- **sin_estados**: no se encontraron estados financieros gratuitos para este símbolo
+- **temporal**: una fuente no respondió o alcanzó su límite de uso; reintentar más tarde
+- **sin_busqueda**: el ticker no pudo confirmarse con búsqueda por nombre
+
+La ficha no incluye Valor Justo, ratios propios ni pilares. No usa Gemini.
 
 ## Fuente de Y (tasa libre de riesgo, bono del tesoro EEUU 20 años)
 
@@ -370,7 +428,7 @@ no entra a la imagen Docker.
 ```
 Daniela (Telegram) <--long polling--> investbot-bot (Docker) --HTTPS--> FMP
                                                           `----HTTPS--> FRED (VIX, bono 20 años) / Treasury.gov
-                                                          `----HTTPS--> Finnhub (opcional, peers + cotización/perfil)
+                                                          `----HTTPS--> Finnhub (opcional, peers + cotización/perfil + búsqueda por nombre)
                                                           `----HTTPS--> SEC EDGAR (opcional, estados financieros + eventos 8-K)
                                                           `----HTTPS--> Google Gemini (opcional, explicaciones y redacción)
                                                           `----lectura/escritura--> SQLite (volumen)
@@ -448,8 +506,10 @@ docker compose -f docker-compose.prod.yml up -d --no-build --force-recreate
 **Kill-switch parcial (sin cambiar de imagen):** dejar vacía
 `SEC_EDGAR_USER_AGENT` apaga EDGAR (vuelve FMP para estados financieros y se
 omiten los 8-K); dejar vacía `FINNHUB_API_KEY` apaga Finnhub (vuelve FMP para
-cotización/perfil/beta y la lista fija de peers). Editá `.env` y corré el
-mismo `up -d --force-recreate`.
+cotización/perfil/beta y la lista fija de peers). Para apagar solo la
+búsqueda por nombre de Finnhub: `INVESTBOT_FINNHUB_SEARCH=off`. Editá `.env`
+y corré `up -d --no-build --force-recreate` (el `.env` se lee al crear el
+contenedor).
 
 ### Validación antes de activar EDGAR: `scripts/compare_edgar_fmp.py`
 
@@ -539,7 +599,9 @@ src/investbot/
   query_handler.py    handler de texto libre, orquesta todo el análisis
   fmp_client.py        wrapper HTTP a FMP stable (solo endpoints gratuitos)
   peers.py             peers por sector (dinámicos vía Finnhub, respaldo fijo) + promedio de PER (vía key-metrics anual)
-  finnhub_client.py     wrapper HTTP a Finnhub (peers dinámicos, opcional)
+  finnhub_client.py     wrapper HTTP a Finnhub (peers dinámicos, cotización/perfil, búsqueda por nombre; opcional)
+  symbol_resolver.py    resolución nombre/ticker: SEC → Finnhub → FMP, con clasificación empresa/fondo
+  fund_card.py          ficha de mercado de ETF/fondos (texto fijo, sin estados financieros)
   treasury_client.py   FRED (DGS20) + fallback Treasury.gov
   sec_edgar_client.py   wrapper HTTP a SEC EDGAR (mapeo ticker→CIK cacheado + submissions, opcional)
   corporate_events.py   extracción pura de eventos 8-K relevantes desde submissions

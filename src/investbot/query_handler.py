@@ -27,11 +27,13 @@ from telegram.ext import CallbackQueryHandler, ContextTypes, MessageHandler, fil
 from investbot import (
     ai_explain,
     ai_rewrite,
+    basic_card,
     corporate_events,
     db,
     finnhub_client,
     fmp_client,
     fmp_provider,
+    fund_card,
     fundamentals,
     gemini_client,
     market_context,
@@ -41,15 +43,36 @@ from investbot import (
     rules,
     sec_edgar_client,
     summary,
+    symbol_resolver,
     treasury_client,
     valuation,
 )
 
 logger = logging.getLogger(__name__)
 
+
+class _AnalysisSink(dict):
+    """Sink incremental para datos de mercado durante fetch_and_analyze_parts."""
+
+    def __init__(self):
+        super().__init__()
+        self.market: dict = {}
+
+
 MAX_INPUT_LENGTH = 100
 NO_ONBOARDING_MSG = "Antes necesito que corras /start para fijar tu perfil de riesgo."
 NO_MATCHES_MSG = "No encontré ninguna empresa que coincida con \"{query}\". Probá con el ticker exacto."
+# SDD_resolver_ticker_gratuito.md 4.9: textos fijos de "nada encontrado" (sin parse_mode).
+NO_MATCHES_US_MSG = (
+    "No encontré ninguna empresa ni fondo que coincida con \"{query}\". "
+    "Busco en mercados de EEUU (NYSE, Nasdaq y sus ADR/ETF); probá con el ticker exacto."
+)
+NO_MATCHES_BROAD_DOWN_MSG = (
+    "No encontré ninguna empresa que coincida con \"{query}\". "
+    "La búsqueda ampliada no estuvo disponible ahora mismo; probá con el ticker exacto "
+    "o intentá de nuevo en unos minutos."
+)
+CHOICES_MSG = "Encontré varias coincidencias, elegí una:"
 INPUT_TOO_LONG_MSG = f"Ese texto es demasiado largo (máximo {MAX_INPUT_LENGTH} caracteres). Probá con un ticker o nombre corto."
 RATE_LIMITED_MSG = "Estás consultando muy rápido — esperá un minuto antes de volver a intentar."
 GENERIC_ERROR_MSG = "No pude completar el análisis ahora mismo. Intenta más tarde."
@@ -102,7 +125,11 @@ TELEGRAM_MESSAGE_LIMIT = 4096
 _CONTINUATION_PREFIX_RESERVE = 40
 _CONTINUATION_PREFIX = "_(cont. parte {i}/{n})_\n\n"
 
-_CONTROL_CHARS_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]")
+# CS-RT-22: control ASCII + C1 + zero-width/bidi (U+200B-U+200F, U+202A-U+202E,
+# U+2066-U+2069, U+FEFF) + U+2028/2029. Escapes, nunca literales invisibles.
+_CONTROL_CHARS_RE = re.compile(
+    "[\r\n\t\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]"
+)
 
 
 def sanitize_for_log(text: str) -> str:
@@ -166,6 +193,143 @@ class Clients:
     market_data: Optional[market_data.MarketDataService] = None
     # Reloj monótono inyectable (tests) del deadline global de la fase de peers.
     now: Callable[[], float] = time.monotonic
+    # R3b (SDD_resolver_ticker_gratuito.md 4.10): `None` = resolución solo-FMP
+    # idéntica a HEAD. Estado de resolución: solo cachés de instancia del
+    # resolver, nunca `user_data`/`chat_data`.
+    resolver: Optional[symbol_resolver.SymbolResolver] = field(default=None, repr=False)
+
+
+def _resolver_for(clients: Clients) -> symbol_resolver.SymbolResolver:
+    """Resolver configurado o, con `Clients.resolver=None`, uno solo-FMP
+    (equivale al código de HEAD: `fmp_client.search_company` con 3 posicionales)."""
+    if clients.resolver is not None:
+        return clients.resolver
+    return symbol_resolver.SymbolResolver(
+        fmp_http=clients.fmp_http, fmp_api_key=clients.fmp_api_key
+    )
+
+# R4b (SDD_resolver_ticker_gratuito.md 4.7/18.4): la ficha de ETF/fondo pide SOLO estos
+# 3 bloques (nunca `vix`/FRED) y nunca estados, key-metrics, peers ni Gemini.
+_FUND_BLOCKS = frozenset(
+    {market_data.BLOCK_QUOTE, market_data.BLOCK_PROFILE, market_data.BLOCK_METRICS}
+)
+
+
+async def _is_fund(clients: Clients, ticker: str) -> bool:
+    """`True` solo con evidencia de fondo (`kind_of == "fund"`). `unknown`/`company`
+    y `resolver=None` -> `False` (M-RT-6: una empresa nunca recibe la ficha).
+    D-SB-1: ya no requiere `clients.market_data` -- `_run_fund_card` crea un
+    servicio efimero si es necesario."""
+    if clients.resolver is None:
+        return False
+    return await clients.resolver.kind_of(ticker) == "fund"
+
+
+async def _run_fund_card(reply_fn, clients: Clients, ticker: str) -> None:
+    """Ficha de ETF/fondo (4.7). NO consume tokens del limitador: el llamador ya
+    consumio el de su mensaje (exactamente 1 por mensaje). Sin `ExplanationContext`,
+    teclado, `ai_rewrite` ni Gemini. Sin datos: `FUND_NO_DATA_MSG` sin `parse_mode`.
+    D-SB-1: si `clients.market_data` es None, crea un servicio efimero solo con
+    respaldos FMP."""
+    # D-SB-1: servicio efimero cuando no hay market_data
+    if clients.market_data is None:
+        market_svc = market_data.MarketDataService(finnhub_http=None, finnhub_api_key=None)
+    else:
+        market_svc = clients.market_data
+    try:
+        snapshot = await market_svc.fetch(
+            ticker,
+            budget=market_svc.new_budget(),
+            fmp_fallbacks=market_data.build_fmp_fallbacks(
+                lambda symbol: fmp_client.get_quote(clients.fmp_http, clients.fmp_api_key, symbol),
+                lambda symbol: fmp_client.get_profile(clients.fmp_http, clients.fmp_api_key, symbol),
+            ),
+            blocks=_FUND_BLOCKS,
+        )
+        card = fund_card.build_fund_card(ticker, snapshot, clients.resolver.name_of(ticker))
+    except Exception as exc:  # noqa: BLE001 -- mensaje honesto, nunca texto de FMP ni traza
+        logger.error(
+            "Error inesperado en la ficha de fondo: %s %s",
+            type(exc).__name__,
+            sanitize_for_log(ticker),
+        )
+        await reply_fn(GENERIC_ERROR_MSG)
+        return
+    if card.parse_mode is None:
+        await reply_fn(card.text)
+    else:
+        await reply_fn(card.text, parse_mode=card.parse_mode)
+
+
+def _get_industry_sic(clients, snapshot) -> Optional[tuple]:
+    """Sector/industria del snapshot para la ficha basica. None si no disponible.
+
+    build_basic_card ya tiene fallback a snapshot.profile.data['industry'];
+    esta funcion es un hook para extender sin duplicar codigo en T1/T2/T3.
+    """
+    return None
+
+
+async def _run_basic_card(reply_fn, clients: Clients, ticker: str, reason: str, sink_market) -> None:
+    """Envia la ficha basica de respaldo (S4b/S4c).
+
+    NO consume tokens del limitador: el llamador ya consumio el de su mensaje.
+    Sin ExplanationContext, teclado, ai_rewrite ni Gemini.
+    T4 (sink_market=None o sin "snapshot"): obtiene datos frescos de mercado.
+    """
+    snapshot = sink_market.get("snapshot") if sink_market else None
+    if snapshot is None:
+        # T4 y degradacion: obtener datos frescos de mercado (D-SB-1 / S4c).
+        if clients.market_data is None:
+            market_svc = market_data.MarketDataService(finnhub_http=None, finnhub_api_key=None)
+        else:
+            market_svc = clients.market_data
+        try:
+            snapshot = await market_svc.fetch(
+                ticker,
+                budget=market_svc.new_budget(),
+                fmp_fallbacks=market_data.build_fmp_fallbacks(
+                    lambda symbol: fmp_client.get_quote(clients.fmp_http, clients.fmp_api_key, symbol),
+                    lambda symbol: fmp_client.get_profile(clients.fmp_http, clients.fmp_api_key, symbol),
+                ),
+                blocks=_FUND_BLOCKS,
+                extras=True,
+            )
+        except Exception as exc:  # noqa: BLE001 -- honesto, nunca texto de red ni traza
+            logger.error(
+                "Error obteniendo datos de mercado para ficha basica de %s %s",
+                type(exc).__name__,
+                sanitize_for_log(ticker),
+            )
+            await reply_fn(GENERIC_ERROR_MSG)
+            return
+    name = clients.resolver.name_of(ticker) if clients.resolver is not None else None
+    industry_sic = _get_industry_sic(clients, snapshot)
+    try:
+        card = basic_card.build_basic_card(ticker, name, snapshot, industry_sic, reason)
+    except Exception as exc:  # noqa: BLE001 -- honesto, nunca texto de red ni traza
+        logger.error(
+            "Error armando la ficha basica para %s %s",
+            type(exc).__name__,
+            sanitize_for_log(ticker),
+        )
+        await reply_fn(GENERIC_ERROR_MSG)
+        return
+    if card.has_data:
+        await reply_fn(card.text, parse_mode="Markdown")
+    else:
+        await reply_fn(card.text)
+
+
+def _no_matches_text(resolution: symbol_resolver.Resolution, query: str) -> str:
+    """Texto fijo de "nada encontrado" (4.9) segun las `notes` del resolver."""
+    if symbol_resolver.NOTE_FINNHUB_DOWN in resolution.notes:
+        return NO_MATCHES_BROAD_DOWN_MSG.format(query=query)
+    if symbol_resolver.NOTE_FINNHUB_EMPTY in resolution.notes:
+        return NO_MATCHES_US_MSG.format(query=query)
+    if symbol_resolver.NOTE_FMP_LIMITADO in resolution.notes:
+        return basic_card.NO_MATCHES_SEARCH_LIMITED_MSG.format(query=query)
+    return NO_MATCHES_MSG.format(query=query)
 
 
 def _annual_series(statements: list[dict], field: str) -> list[float]:
@@ -280,6 +444,8 @@ async def fetch_and_analyze_parts(
     # (FINNHUB_API_KEY válida) cotización, perfil, beta, 52 semanas y VIX salen
     # de Finnhub/FRED con respaldo FMP por bloque y procedencia por bloque; sin
     # él, las 2 llamadas de siempre a FMP (mismo texto, mismo orden, mismo error).
+    # D-SB-1: sink de mercado (None si el caller no paso un _AnalysisSink).
+    _mkt = getattr(explain_context_sink, "market", None)
     sec_memo: dict = {}
     market_snapshot: Optional[market_data.MarketSnapshot] = None
     market_budget: Optional[finnhub_client.QueryBudget] = None
@@ -306,6 +472,12 @@ async def fetch_and_analyze_parts(
         quote = await fmp_client.get_quote(clients.fmp_http, clients.fmp_api_key, ticker)
         profile = await fmp_client.get_profile(clients.fmp_http, clients.fmp_api_key, ticker)
 
+    # D-SB-1: poblar el sink de mercado con los datos crudos obtenidos arriba.
+    if _mkt is not None:
+        _mkt["quote"] = quote
+        _mkt["profile"] = profile
+        _mkt["snapshot"] = market_snapshot  # None si no hay capa de mercado
+
     # Estados financieros + key-metrics propios vía la cadena de proveedores
     # (SDD_fuentes_datos_gratuitas.md 4.2, F1b-0): sin `clients.fundamentals`
     # se arma una cadena solo-FMP equivalente al bloque inline anterior
@@ -315,10 +487,16 @@ async def fetch_and_analyze_parts(
     fundamentals_service = clients.fundamentals or fundamentals.FundamentalsService(
         [fmp_provider.FmpProvider(clients.fmp_http, clients.fmp_api_key)]
     )
-    fundamentals_result = await fundamentals_service.get(
-        ticker, quarters=ventana_trimestres,
-        skip_own_metrics=not quote or not profile,
-    )
+    try:
+        fundamentals_result = await fundamentals_service.get(
+            ticker, quarters=ventana_trimestres,
+            skip_own_metrics=not quote or not profile,
+        )
+    except Exception as _exc:  # noqa: BLE001 -- D-SB-1: anota el error antes de relanzar
+        if _mkt is not None:
+            _mkt["abort_reason"] = None
+            _mkt["fallback_codes"] = getattr(_exc, "fallback_codes", ())
+        raise
     income_statements = fundamentals_result.income_statements
     income_statements_fuente = fundamentals_result.income_fuente
     cash_flows = fundamentals_result.cash_flows
@@ -326,6 +504,9 @@ async def fetch_and_analyze_parts(
     balance_sheets = fundamentals_result.balance_sheets
     balance_fuente = fundamentals_result.balance_fuente
     own_metrics = fundamentals_result.own_metrics
+    # D-SB-1: marcar si los tres bloques de estados llegaron con datos.
+    if _mkt is not None:
+        _mkt["statements_ok"] = bool(income_statements and balance_sheets and cash_flows)
 
     income_ttm = rules.calculate_income_statement_ttm(fundamentals_result.income_q)
     # M-1: con fuente SEC un faltante de OCF/CapEx nunca se convierte en 0.
@@ -340,6 +521,16 @@ async def fetch_and_analyze_parts(
     # ese hueco de datos participa acá exactamente como participaba la
     # llamada anual única de antes de esta spec.
     if not quote or not profile or not income_statements or not balance_sheets or not cash_flows:
+        # D-SB-1: anotar la causa del aborto en el sink antes de retornar.
+        # S4b: distinguir sin_mercado (quote/profile vacios) de sin_estados
+        # (mercado OK pero estados financieros vacios/incompletos).
+        if _mkt is not None:
+            if not quote or not profile:
+                _mkt["abort_reason"] = "sin_mercado"
+                _mkt["fallback_codes"] = ()
+            else:
+                _mkt["abort_reason"] = "sin_estados"
+                _mkt["fallback_codes"] = tuple(fundamentals_result.fallback_codes)
         return [f"No pude obtener suficientes datos de {ticker} para analizarlo ahora mismo."]
 
     # VIX (Decisión #7) — best-effort, nunca bloquea el resto del análisis.
@@ -998,36 +1189,37 @@ def build_query_handlers(
 
         logger.info("Consulta recibida: %s", sanitize_for_log(normalized))
 
-        try:
-            matches = await fmp_client.search_company(
-                clients.fmp_http, clients.fmp_api_key, normalized
+        resolution = await _resolver_for(clients).resolve(normalized)
+        if resolution.status == "error":
+            await update.message.reply_text(resolution.message)
+            return
+        if resolution.status == "none":
+            await update.message.reply_text(_no_matches_text(resolution, normalized))
+            return
+        if resolution.status == "choices":
+            # `build_button` ya validó el símbolo aguas arriba (select_*): nunca None.
+            buttons = []
+            for candidate in resolution.candidates:
+                label, callback = symbol_resolver.build_button(
+                    candidate.symbol, candidate.name, candidate.kind
+                )
+                buttons.append([InlineKeyboardButton(label, callback_data=callback)])
+            await update.message.reply_text(
+                CHOICES_MSG, reply_markup=InlineKeyboardMarkup(buttons)
             )
-        except fmp_client.FMPError as exc:
-            await update.message.reply_text(str(exc))
+            return
+        resolved = resolution.candidates[0].symbol
+        if await _is_fund(clients, resolved):
+            # 4.7 / D-SB-1: un fondo no tiene escenario ni historial; el token de
+            # este mensaje ya se consumio arriba (la ficha no consume otro). Con
+            # market_data=None se crea un servicio efimero en _run_fund_card.
+            await _run_fund_card(update.message.reply_text, clients, resolved)
             return
 
-        exact = [m for m in matches if m.get("symbol", "").upper() == normalized.upper()]
-        if exact:
-            resolved = exact[0]["symbol"]
-        elif len(matches) == 1:
-            resolved = matches[0]["symbol"]
-        elif len(matches) == 0:
-            await update.message.reply_text(NO_MATCHES_MSG.format(query=normalized))
-            return
-        else:
-            buttons = [
-                [
-                    InlineKeyboardButton(
-                        f"{m.get('symbol')} — {m.get('name', '')}",
-                        callback_data=f"tk:{m.get('symbol')}",
-                    )
-                ]
-                for m in matches[:5]
-            ]
-            await update.message.reply_text(
-                "Encontré varias coincidencias, elegí una:",
-                reply_markup=InlineKeyboardMarkup(buttons),
-            )
+        # S4c T4: forma sin confirmacion de busqueda → ficha basica directa.
+        # El token ya se consumio arriba (1 token por mensaje, igual que T1-T3).
+        if resolution.source == "form":
+            await _run_basic_card(update.message.reply_text, clients, resolved, "sin_busqueda", None)
             return
 
         # Ronda 2 (Decisión #19-24): ya no dispara el análisis directamente
@@ -1061,6 +1253,10 @@ def build_query_handlers(
 
         # Ronda 2: encadena a la pregunta de escenario editando el mismo
         # mensaje, en vez de disparar el análisis directamente.
+        # El tipo no viaja en `callback_data` (stateless): un fondo salta la pregunta.
+        if await _is_fund(clients, ticker):
+            await _run_fund_card(query.edit_message_text, clients, ticker)
+            return
         await _ask_escenario(query.edit_message_text, ticker)
 
     async def handle_escenario(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1148,6 +1344,12 @@ def build_query_handlers(
             await reply_fn(RATE_LIMITED_MSG)
             return
 
+        # Red de seguridad (esc:/vent: forjados o viejos): un fondo nunca recibe el
+        # analisis de empresa. Reusa el token ya consumido arriba.
+        if await _is_fund(clients, ticker):
+            await _run_fund_card(reply_fn, clients, ticker)
+            return
+
         loading_msg = None
         try:
             loading_msg = await reply_fn(LOADING_MSG.format(ticker=ticker))
@@ -1169,7 +1371,7 @@ def build_query_handlers(
 
         keyboard = None
         try:
-            explain_context_sink: dict = {}
+            explain_context_sink = _AnalysisSink()
             parts = await fetch_and_analyze_parts(
                 ticker, clients, perfil,
                 escenario_elegido=escenario_elegido,
@@ -1177,6 +1379,34 @@ def build_query_handlers(
                 explain_context_sink=explain_context_sink,
                 use_short_summary=gemini_config.enabled,
             )
+        except fmp_client.FMPSymbolPremiumError:
+            # T1 (S4b): 402 premium — motivo sin_estados por tipo de excepcion.
+            # str(exc) no llega al usuario (CS-SB-6).
+            _t1_mkt = explain_context_sink.market
+            _t1_snapshot = _t1_mkt.get("snapshot")
+            _t1_name = clients.resolver.name_of(ticker) if clients.resolver is not None else None
+            _t1_industry = _get_industry_sic(clients, _t1_snapshot)
+            _t1_card = basic_card.build_basic_card(
+                ticker, _t1_name, _t1_snapshot, _t1_industry, "sin_estados"
+            )
+            if _t1_card.has_data:
+                final_parts, kwargs = [_t1_card.text], {"parse_mode": "Markdown"}
+            else:
+                final_parts, kwargs = [_t1_card.text], {}
+        except fmp_client.FMPQuotaError:
+            # T3 (S4b): 429 cupo agotado — motivo temporal.
+            # str(exc) no llega al usuario (CS-SB-6).
+            _t3_mkt = explain_context_sink.market
+            _t3_snapshot = _t3_mkt.get("snapshot")
+            _t3_name = clients.resolver.name_of(ticker) if clients.resolver is not None else None
+            _t3_industry = _get_industry_sic(clients, _t3_snapshot)
+            _t3_card = basic_card.build_basic_card(
+                ticker, _t3_name, _t3_snapshot, _t3_industry, "temporal"
+            )
+            if _t3_card.has_data:
+                final_parts, kwargs = [_t3_card.text], {"parse_mode": "Markdown"}
+            else:
+                final_parts, kwargs = [basic_card.QUOTA_MSG], {}
         except (fmp_client.FMPError, treasury_client.TreasuryError) as exc:
             final_parts, kwargs = [str(exc)], {}
         except Exception:
@@ -1185,29 +1415,53 @@ def build_query_handlers(
             logger.exception("Error inesperado analizando %s", sanitize_for_log(ticker))
             final_parts, kwargs = [GENERIC_ERROR_MSG], {}
         else:
-            # Única llamada a `ai_rewrite`, solo en el camino exitoso (nunca
-            # sobre los mensajes de error de 1 línea de los 2 `except` de
-            # arriba). Se llama siempre: es no-op si `not rewrite_enabled`.
-            outcome = await ai_rewrite.rewrite_parts(
-                parts, gemini_config, http_client=clients.gemini_http
-            )
-            # Línea de transparencia (3.7, 4 estados) SIEMPRE primera línea del
-            # camino exitoso; refleja el estado real (con la feature apagada
-            # nunca dice "no disponible"). Copia de
-            # la lista para no mutar `outcome.parts`/`parts` compartidos con
-            # otros llamadores (ej. tests que inspeccionan el original).
-            final_parts = list(outcome.parts)
-            final_parts[0] = (
-                f"{ai_rewrite.transparency_line(gemini_config, outcome.used_gemini)}\n\n{final_parts[0]}"
-            )
-            kwargs = {"parse_mode": "Markdown"}
+            # T2 (S4b): aborto con datos de mercado disponibles pero sin estados.
+            # Se intercepta ANTES de ai_rewrite para no llamar a Gemini (CS-SB-5).
+            _t2_abort = explain_context_sink.market.get("abort_reason")
+            _t2_handled = False
+            if _t2_abort == "sin_estados":
+                _t2_snapshot = explain_context_sink.market.get("snapshot")
+                _t2_name = (
+                    clients.resolver.name_of(ticker) if clients.resolver is not None else None
+                )
+                _t2_industry = _get_industry_sic(clients, _t2_snapshot)
+                _t2_fb = explain_context_sink.market.get("fallback_codes", ())
+                _t2_transient = set(fundamentals.TRANSIENT_CODES) | {"cache_antiguo"}
+                _t2_reason = "temporal" if set(_t2_fb) & _t2_transient else "sin_estados"
+                _t2_card = basic_card.build_basic_card(
+                    ticker, _t2_name, _t2_snapshot, _t2_industry, _t2_reason
+                )
+                if _t2_card.has_data:
+                    final_parts = [_t2_card.text]
+                    kwargs = {"parse_mode": "Markdown"}
+                    _t2_handled = True
+                # Sin has_data: sigue al mensaje legacy (ai_rewrite con el
+                # mensaje de aborto existente — igual a HEAD sin S4b).
+
+            if not _t2_handled:
+                # Única llamada a `ai_rewrite`, solo en el camino exitoso (nunca
+                # sobre los mensajes de error de 1 línea de los 2 `except` de
+                # arriba). Se llama siempre: es no-op si `not rewrite_enabled`.
+                outcome = await ai_rewrite.rewrite_parts(
+                    parts, gemini_config, http_client=clients.gemini_http
+                )
+                # Línea de transparencia (3.7, 4 estados) SIEMPRE primera línea del
+                # camino exitoso; refleja el estado real (con la feature apagada
+                # nunca dice "no disponible"). Copia de
+                # la lista para no mutar `outcome.parts`/`parts` compartidos con
+                # otros llamadores (ej. tests que inspeccionan el original).
+                final_parts = list(outcome.parts)
+                final_parts[0] = (
+                    f"{ai_rewrite.transparency_line(gemini_config, outcome.used_gemini)}\n\n{final_parts[0]}"
+                )
+                kwargs = {"parse_mode": "Markdown"}
 
             # Botones de explicación (Decisión de diseño #1/#3) — solo si la
             # feature está habilitada Y el análisis fue un éxito real (el
             # sink queda vacío en el camino de "no pude obtener suficientes
             # datos", que no lanza excepción pero tampoco tiene contexto
             # útil que ofrecer en botones).
-            if gemini_config.enabled and explain_context_sink:
+            if not _t2_handled and gemini_config.enabled and explain_context_sink:
                 explanation_context = ai_explain.ExplanationContext(
                     chat_id=int(chat_id),
                     kind="texto_libre",

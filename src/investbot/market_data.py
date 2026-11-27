@@ -25,7 +25,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Awaitable, Callable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Collection, Mapping, Optional
 
 import httpx
 
@@ -197,6 +197,17 @@ def _checked_fallbacks(fmp_fallbacks: Optional[Mapping[str, FmpFallback]]) -> di
     if not set(fallbacks) <= FALLBACK_BLOCKS:
         raise ValueError("fmp_fallbacks solo admite quote, profile y metrics (nunca vix)")
     return fallbacks
+
+
+def _checked_blocks(blocks: Optional[Collection[str]]) -> frozenset:
+    """Bloques a pedir: `None` = los cuatro. Un nombre fuera del enum cerrado
+    (o un `str` suelto) es un error de programacion."""
+    if blocks is None:
+        return frozenset(BLOCK_NAMES)
+    wanted = frozenset(blocks)
+    if not wanted <= frozenset(BLOCK_NAMES):
+        raise ValueError("blocks solo admite quote, profile, metrics y vix")
+    return wanted
 
 
 def build_fmp_fallbacks(
@@ -375,41 +386,71 @@ class MarketDataService:
         *,
         budget: Optional[QueryBudget] = None,
         fmp_fallbacks: Optional[Mapping[str, FmpFallback]] = None,
+        blocks: Optional[Collection[str]] = None,
+        extras: bool = False,
     ) -> MarketSnapshot:
         """Los cuatro bloques de una consulta. Nunca lanza por un fallo de un
-        proveedor: el bloque queda N/D con sus códigos. Todas las llamadas de
+        proveedor: el bloque queda N/D con sus codigos. Todas las llamadas de
         Finnhub comparten UN presupuesto (`budget`, 20 s por defecto).
         `fmp_fallbacks` (solo esta consulta, mismas reglas que en el
-        constructor) reemplaza a los del constructor."""
+        constructor) reemplaza a los del constructor. `blocks` (R2, ficha de
+        fondos) limita que bloques se piden: `None` = los cuatro (default); un
+        bloque no pedido queda N/D sin codigos y NO genera ninguna peticion.
+        Sin `quote` pedido, `profile` no recibe precio.
+        `extras=True` (D-SB-8): pasa `extras=True` a `get_profile2` y
+        `get_metric`; `compose` ignora las claves nuevas. Si la cotizacion de
+        un simbolo tipo `BRK-B` fue resuelta por el reintento con punto
+        (`BRK.B`), las llamadas a `get_profile2` y `get_metric` usan ese
+        simbolo con punto."""
+        wanted = _checked_blocks(blocks)
         fallbacks = self._fallbacks if fmp_fallbacks is None else _checked_fallbacks(fmp_fallbacks)
         enabled = self._finnhub_http is not None and bool(self._finnhub_api_key)
         client, key = self._finnhub_http, self._finnhub_api_key
         budget = budget or self.new_budget()
 
-        quote = await self._from_finnhub(
-            BLOCK_QUOTE,
-            symbol,
-            (lambda: finnhub_client.get_quote(client, key, symbol, budget=budget))
-            if enabled
-            else None,
-            fallbacks,
+        quote = (
+            await self._from_finnhub(
+                BLOCK_QUOTE,
+                symbol,
+                (lambda: finnhub_client.get_quote(client, key, symbol, budget=budget))
+                if enabled
+                else None,
+                fallbacks,
+            )
+            if BLOCK_QUOTE in wanted
+            else Block(BLOCK_QUOTE, None, None)
         )
         price = finnhub_client._positive(quote.data.get("price")) if quote.data else None
-        profile = await self._from_finnhub(
-            BLOCK_PROFILE,
-            symbol,
-            (lambda: finnhub_client.get_profile2(client, key, symbol, price=price, budget=budget))
-            if enabled
-            else None,
-            fallbacks,
+        # Si el reintento BRK resolvio el simbolo con punto (p.ej. "BRK.B"),
+        # las llamadas de Finnhub para perfil y metricas usan ese simbolo.
+        fh_sym = quote.data.get("symbol", symbol) if quote.data else symbol
+        profile = (
+            await self._from_finnhub(
+                BLOCK_PROFILE,
+                symbol,
+                (
+                    lambda: finnhub_client.get_profile2(
+                        client, key, fh_sym, price=price, budget=budget, extras=extras
+                    )
+                )
+                if enabled
+                else None,
+                fallbacks,
+            )
+            if BLOCK_PROFILE in wanted
+            else Block(BLOCK_PROFILE, None, None)
         )
-        metrics = await self._from_finnhub(
-            BLOCK_METRICS,
-            symbol,
-            (lambda: finnhub_client.get_metric(client, key, symbol, budget=budget))
-            if enabled
-            else None,
-            fallbacks,
+        metrics = (
+            await self._from_finnhub(
+                BLOCK_METRICS,
+                symbol,
+                (lambda: finnhub_client.get_metric(client, key, fh_sym, budget=budget, extras=extras))
+                if enabled
+                else None,
+                fallbacks,
+            )
+            if BLOCK_METRICS in wanted
+            else Block(BLOCK_METRICS, None, None)
         )
-        vix = await self.fetch_vix()
+        vix = await self.fetch_vix() if BLOCK_VIX in wanted else Block(BLOCK_VIX, None, None)
         return MarketSnapshot(symbol, quote, profile, metrics, vix)

@@ -35,6 +35,7 @@ from telegram.ext import CommandHandler, ContextTypes
 from investbot import (
     ai_explain,
     ai_rewrite,
+    basic_card,
     fmp_client,
     market_context,
     market_data,
@@ -488,6 +489,13 @@ def build_advanced_command_handler(
         gemini_enabled = bool(clients.gemini_config and clients.gemini_config.enabled)
 
         try:
+            # SDD_resolver_ticker_gratuito.md CA-RT-24/CS-RT-25: un ETF/fondo ya
+            # reconocido (SEC o Finnhub) se rechaza ANTES de cualquier peticion a
+            # Finnhub, FMP o Gemini. `resolver=None` -> nada cambia.
+            if clients.resolver is not None and await clients.resolver.kind_of(ticker) == "fund":
+                await update.message.reply_text(NOT_APPLICABLE_MSG)
+                return
+
             market_provenance = None
             if clients.market_data is not None:
                 # F2b: perfil, cotización, beta y 52 semanas de Finnhub con
@@ -565,6 +573,12 @@ def build_advanced_command_handler(
                 source=fuente_datos,
                 market_provenance=market_provenance,
             )
+        except (fmp_client.FMPSymbolPremiumError, fmp_client.FMPQuotaError):
+            # S4b: 402 premium o 429 cupo — str(exc) no llega al usuario (CS-SB-6).
+            await update.message.reply_text(
+                basic_card.ADV_NO_FMP_COVERAGE_MSG.format(ticker=ticker)
+            )
+            return
         except fmp_client.FMPError as exc:
             await update.message.reply_text(str(exc))
             return

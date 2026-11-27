@@ -219,7 +219,11 @@ para estados financieros y 8-K; `FINNHUB_API_KEY` activa Finnhub para peers y
 cotización/perfil. Ambas vacías = todo vía FMP. Rollback y validación previa
 (`scripts/compare_edgar_fmp.py`, imagen `investbot-bot:prev-8b74b58`,
 `docker compose -f docker-compose.prod.yml up -d --no-build --force-recreate`):
-ver la sección "Despliegue" del `README.md`.
+ver la sección "Despliegue" del `README.md`. La búsqueda por nombre de Finnhub
+tiene su propio interruptor (`INVESTBOT_FINNHUB_SEARCH`, vacío u `on` la activa;
+cualquier otro valor la apaga); cambiarlo también exige
+`up -d --no-build --force-recreate`. Detalle en la sección "Búsqueda por nombre
+y fichas de ETF/fondo" del `README.md`.
 
 ### 4. Rotación de la key
 

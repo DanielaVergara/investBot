@@ -41,9 +41,12 @@ class FmpProvider:
         if rules.calculate_income_statement_ttm(quarterly_income).disponible:
             income_fuente = rules.DATOS_FUENTE_TRIMESTRAL
         else:
-            annual_income = await fmp_client.get_income_statement(
-                self._http, self._api_key, ticker
-            )
+            try:
+                annual_income = await fmp_client.get_income_statement(
+                    self._http, self._api_key, ticker
+                )
+            except fmp_client.FMPError:
+                annual_income = []
             income_fuente = rules.DATOS_FUENTE_ANUAL_FALLBACK
 
         # --- cash-flow-statement: mismo patrón (Decisión #14).
@@ -63,9 +66,12 @@ class FmpProvider:
         if rules.calculate_fcf_ttm(fcf_historial_trimestral) is not None:
             cash_fuente = rules.DATOS_FUENTE_TRIMESTRAL
         else:
-            annual_cash_flow = await fmp_client.get_cash_flow_statement(
-                self._http, self._api_key, ticker
-            )
+            try:
+                annual_cash_flow = await fmp_client.get_cash_flow_statement(
+                    self._http, self._api_key, ticker
+                )
+            except fmp_client.FMPSymbolPremiumError:
+                annual_cash_flow = []
             cash_fuente = rules.DATOS_FUENTE_ANUAL_FALLBACK
 
         # --- balance-sheet-statement: snapshot del trimestre más reciente
@@ -81,9 +87,12 @@ class FmpProvider:
         if quarterly_balance:
             balance_fuente = rules.DATOS_FUENTE_TRIMESTRAL
         else:
-            annual_balance = await fmp_client.get_balance_sheet_statement(
-                self._http, self._api_key, ticker
-            )
+            try:
+                annual_balance = await fmp_client.get_balance_sheet_statement(
+                    self._http, self._api_key, ticker
+                )
+            except fmp_client.FMPSymbolPremiumError:
+                annual_balance = []
             balance_fuente = rules.DATOS_FUENTE_ANUAL_FALLBACK
 
         result = FundamentalsResult(
