@@ -97,9 +97,9 @@ def get_snapshot(ticker: str) -> Optional[YFSnapshot]:
         if price is None:
             return None
 
-        # Rango de 52 semanas.
-        high_52 = _num(getattr(fi, "fifty_two_week_high", None))
-        low_52 = _num(getattr(fi, "fifty_two_week_low", None))
+        # Rango de 52 semanas (yfinance>=1.0 usa year_high/year_low).
+        high_52 = _num(getattr(fi, "year_high", None) or getattr(fi, "fifty_two_week_high", None))
+        low_52 = _num(getattr(fi, "year_low", None) or getattr(fi, "fifty_two_week_low", None))
 
         # Invariante: si low > high, ambos se descartan (CA-YF-9).
         if high_52 is not None and low_52 is not None and low_52 > high_52:
