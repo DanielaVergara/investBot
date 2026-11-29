@@ -178,9 +178,10 @@ def build_basic_card(
 
     # --- Precio ---
     if snapshot.quote.source in (_SRC_FINNHUB, _SRC_YF):
-        # yfinance escribe la clave "c" para ser compatible con la rama Finnhub
-        # (D-YF-5 de SDD_yfinance_fallback_iter3.md).
-        price_raw = quote_data.get("c")
+        # Finnhub almacena "price" (get_quote mapea "c" → "price").
+        # yfinance escribe "c" (D-YF-5). Se comprueban ambas claves.
+        _c = quote_data.get("c")
+        price_raw = _c if _c is not None else quote_data.get("price")
     elif snapshot.quote.source == _SRC_FMP:
         price_raw = quote_data.get("price")
     else:
@@ -201,8 +202,15 @@ def build_basic_card(
         price_line = f"Precio: {price:,.2f}  (moneda no informada)  (fuente: {quote_src})"
 
     # --- Rango de 52 semanas ---
-    hi = _positive(metrics_data.get("52WeekHigh"))
-    lo = _positive(metrics_data.get("52WeekLow"))
+    # Finnhub usa "yearHigh"/"yearLow"; yfinance y FMP usan "52WeekHigh"/"52WeekLow".
+    _hi_raw = metrics_data.get("52WeekHigh")
+    if _hi_raw is None:
+        _hi_raw = metrics_data.get("yearHigh")
+    _lo_raw = metrics_data.get("52WeekLow")
+    if _lo_raw is None:
+        _lo_raw = metrics_data.get("yearLow")
+    hi = _positive(_hi_raw)
+    lo = _positive(_lo_raw)
     metrics_src = _src(snapshot.metrics.source)
     if hi is None or lo is None or lo > hi:
         range_line = f"Rango de 52 semanas: {ND}"
