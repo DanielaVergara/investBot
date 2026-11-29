@@ -46,6 +46,7 @@ from investbot import (
     symbol_resolver,
     treasury_client,
     valuation,
+    yfinance_client,
 )
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,99 @@ def _get_industry_sic(clients, snapshot) -> Optional[tuple]:
     return None
 
 
+def _snapshot_has_price(snapshot: market_data.MarketSnapshot) -> bool:
+    """True si el snapshot ya tiene un precio valido (finito, > 0).
+
+    Lee las claves "c" (Finnhub/yfinance) y "price" (FMP) del bloque quote.
+    Se usa como condicion de activacion del fallback yfinance (D-YF-2).
+    """
+    if snapshot.quote.data is None:
+        return False
+    for key in ("c", "price"):
+        if finnhub_client._positive(snapshot.quote.data.get(key)) is not None:
+            return True
+    return False
+
+
+def _enrich_snapshot_with_yf(
+    snapshot: market_data.MarketSnapshot,
+    yf_snap: yfinance_client.YFSnapshot,
+) -> market_data.MarketSnapshot:
+    """Construye un nuevo MarketSnapshot enriquecido con datos de yfinance.
+
+    - quote: nuevo Block con source="yfinance" y {"c": price}.
+    - metrics: nuevo Block si hay high_52, low_52 o beta; si no, se conserva el original.
+    - profile: nuevo Block fusionado si hay market_cap (USD); no pisa nombre/pais
+      que Finnhub ya trajo. Si no hay market_cap pero si currency, agrega currency
+      si no estaba en el perfil.
+    - vix: no se toca.
+
+    Referencia: D-YF-5 de SDD_yfinance_fallback_iter3.md.
+    """
+    # --- Quote ---
+    new_quote = market_data.Block(
+        market_data.BLOCK_QUOTE,
+        yfinance_client.SOURCE_YFINANCE,
+        {"c": yf_snap.price},
+        snapshot.quote.codes,
+    )
+
+    # --- Metrics ---
+    metrics_data: dict = {}
+    if yf_snap.high_52 is not None:
+        metrics_data["52WeekHigh"] = yf_snap.high_52
+    if yf_snap.low_52 is not None:
+        metrics_data["52WeekLow"] = yf_snap.low_52
+    if yf_snap.beta is not None:
+        metrics_data["beta"] = yf_snap.beta
+
+    new_metrics = (
+        market_data.Block(
+            market_data.BLOCK_METRICS,
+            yfinance_client.SOURCE_YFINANCE,
+            metrics_data,
+            snapshot.metrics.codes,
+        )
+        if metrics_data
+        else snapshot.metrics
+    )
+
+    # --- Profile ---
+    new_profile = snapshot.profile
+    base_data = dict(snapshot.profile.data) if snapshot.profile.data else {}
+
+    if yf_snap.currency == "USD" and yf_snap.market_cap is not None:
+        # Campos de yfinance; los originales del perfil tienen prioridad (no se pisan).
+        yf_fields: dict = {
+            "currency": "USD",
+            "marketCapitalization": yf_snap.market_cap / 1_000_000,
+        }
+        # {**yf_fields, **base_data}: base_data prevalece sobre yf_fields.
+        merged = {**yf_fields, **base_data}
+        new_profile = market_data.Block(
+            market_data.BLOCK_PROFILE,
+            yfinance_client.SOURCE_YFINANCE,
+            merged,
+            snapshot.profile.codes,
+        )
+    elif yf_snap.currency is not None and "currency" not in base_data:
+        base_data["currency"] = yf_snap.currency
+        new_profile = market_data.Block(
+            market_data.BLOCK_PROFILE,
+            yfinance_client.SOURCE_YFINANCE,
+            base_data,
+            snapshot.profile.codes,
+        )
+
+    return market_data.MarketSnapshot(
+        symbol=snapshot.symbol,
+        quote=new_quote,
+        profile=new_profile,
+        metrics=new_metrics,
+        vix=snapshot.vix,
+    )
+
+
 async def _run_basic_card(reply_fn, clients: Clients, ticker: str, reason: str, sink_market) -> None:
     """Envia la ficha basica de respaldo (S4b/S4c).
 
@@ -303,6 +397,21 @@ async def _run_basic_card(reply_fn, clients: Clients, ticker: str, reason: str, 
             )
             await reply_fn(GENERIC_ERROR_MSG)
             return
+    # --- Fallback yfinance (Iter-3, D-YF-2 / D-YF-6) ---
+    # Si Finnhub+FMP no tienen precio, intentar yfinance como tercer nivel.
+    if not _snapshot_has_price(snapshot):
+        yf_snap = None
+        try:
+            yf_snap = yfinance_client.get_snapshot(ticker)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "yfinance fallback fallo para %s %s",
+                type(exc).__name__,
+                sanitize_for_log(ticker),
+            )
+        if yf_snap is not None:
+            snapshot = _enrich_snapshot_with_yf(snapshot, yf_snap)
+
     name = clients.resolver.name_of(ticker) if clients.resolver is not None else None
     industry_sic = _get_industry_sic(clients, snapshot)
     try:

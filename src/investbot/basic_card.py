@@ -25,6 +25,7 @@ from investbot.finnhub_client import RATIO_KEYS
 # Constantes de fuente copiadas de market_data (sin importar ese modulo; F2b).
 _SRC_FINNHUB = "finnhub"
 _SRC_FMP = "fmp"
+_SRC_YF = "yfinance"
 
 # ---------------------------------------------------------------------------
 # Constantes de texto (todo no-ASCII como escapes \uXXXX)
@@ -87,7 +88,7 @@ BASIC_RATIOS_ENABLED = False
 # Internos
 # ---------------------------------------------------------------------------
 
-_SOURCE_LABEL: dict[str, str] = {"finnhub": "Finnhub", "fmp": "FMP"}
+_SOURCE_LABEL: dict[str, str] = {"finnhub": "Finnhub", "fmp": "FMP", "yfinance": "yfinance"}
 
 _RATIO_LABEL: dict[str, str] = {
     "peTTM": "PER (TTM)",
@@ -176,7 +177,9 @@ def build_basic_card(
     )
 
     # --- Precio ---
-    if snapshot.quote.source == _SRC_FINNHUB:
+    if snapshot.quote.source in (_SRC_FINNHUB, _SRC_YF):
+        # yfinance escribe la clave "c" para ser compatible con la rama Finnhub
+        # (D-YF-5 de SDD_yfinance_fallback_iter3.md).
         price_raw = quote_data.get("c")
     elif snapshot.quote.source == _SRC_FMP:
         price_raw = quote_data.get("price")
@@ -235,7 +238,9 @@ def build_basic_card(
     # --- Capitalización (solo USD) ---
     cap_line = f"Capitalización: {ND}"
     if currency == "USD" and snapshot.profile.data is not None:
-        if snapshot.profile.source == _SRC_FINNHUB:
+        if snapshot.profile.source in (_SRC_FINNHUB, _SRC_YF):
+            # yfinance almacena marketCapitalization en millones (como Finnhub)
+            # (D-YF-5 de SDD_yfinance_fallback_iter3.md).
             cap_raw = _positive(profile_data.get("marketCapitalization"))
             if cap_raw is not None:
                 cap_abs = cap_raw * 1_000_000

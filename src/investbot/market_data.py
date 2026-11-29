@@ -39,7 +39,8 @@ logger = logging.getLogger(__name__)
 SOURCE_FINNHUB = "finnhub"
 SOURCE_FRED = "fred"
 SOURCE_FMP = "fmp"
-SOURCES = frozenset({SOURCE_FINNHUB, SOURCE_FRED, SOURCE_FMP})
+SOURCE_YFINANCE = "yfinance"
+SOURCES = frozenset({SOURCE_FINNHUB, SOURCE_FRED, SOURCE_FMP, SOURCE_YFINANCE})
 
 BLOCK_QUOTE = "quote"
 BLOCK_PROFILE = "profile"

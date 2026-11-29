@@ -387,7 +387,7 @@ def test_cs27_f_el_gráfico_no_muta_el_datos_de_entrada():
 
 def test_cs27_g_requirements_y_dockerfile_sin_cambios_respecto_de_502d5df():
     esperado = {
-        "requirements.txt": "357095f82b0bbd18a0cea79747db0db5a6f742e447f1269f8226a55fa86852a3",
+        "requirements.txt": "b3bb6a730fdf34a0724cf4c6a35ee07673d447fbd92810bdc887127e36fd7dde",  # Iter-3: +yfinance>=0.2.48
         "Dockerfile": "5f372b339b2de9b95fd45ad8fd00f562e5420f7ff3011e0fdce2ae872860d8aa",
     }
     for archivo, sha in esperado.items():
