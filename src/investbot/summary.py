@@ -106,7 +106,7 @@ def _ticker_visible(ticker: object) -> str:
 
 
 # Etiqueta de la fuente de los estados financieros según el enum `source`.
-_FUENTE_ESTADOS_LABEL = {SOURCE_FMP: "FMP", SOURCE_EDGAR: "la SEC EDGAR"}
+_FUENTE_ESTADOS_LABEL = {SOURCE_FMP: "FMP", SOURCE_EDGAR: "la SEC EDGAR", "yfinance": "Yahoo Finance"}
 
 # Códigos de respaldo cuyo motivo es "la SEC no cubre esta empresa" (4.6); el
 # resto (fallos transitorios, bloqueo, datos incoherentes...) usa la plantilla

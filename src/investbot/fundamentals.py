@@ -29,7 +29,7 @@ from investbot.edgar_xbrl import PARSE_CODES
 
 logger = logging.getLogger(__name__)
 
-SOURCES = frozenset({"sec_edgar", "fmp"})
+SOURCES = frozenset({"sec_edgar", "fmp", "yfinance"})
 
 # Enum cerrado (15.3 fila 20). `edgar_xbrl` NO importa este modulo (CA-1).
 FALLBACK_CODES = PARSE_CODES | frozenset(
@@ -44,6 +44,8 @@ FALLBACK_CODES = PARSE_CODES | frozenset(
         "redireccion_inesperada",
         "respuesta_inesperada",
         "bloqueado_por_sec",
+        "fmp_sin_estados",
+        "yf_sin_datos",
     }
 )
 

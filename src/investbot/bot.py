@@ -31,6 +31,7 @@ from investbot import (
     sec_edgar_client,
     security,
     symbol_resolver,
+    yfinance_provider,
 )
 
 logger = logging.getLogger(__name__)
@@ -178,6 +179,7 @@ def build_application(
             [
                 edgar_provider.EdgarProvider(sec_edgar_http, sec_edgar_user_agent),
                 fmp_provider.FmpProvider(fmp_http, fmp_api_key),
+                yfinance_provider.YFinanceProvider(),
             ]
         )
     # F2b (SDD_fuentes_datos_gratuitas.md 4.1, 13.4): cotización/perfil/beta/52

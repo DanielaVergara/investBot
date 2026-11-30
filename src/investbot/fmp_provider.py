@@ -12,7 +12,7 @@ from typing import Optional
 import httpx
 
 from investbot import fmp_client, rules
-from investbot.fundamentals import FundamentalsResult
+from investbot.fundamentals import FundamentalsResult, ProviderUnavailable
 
 
 class FmpProvider:
@@ -108,6 +108,14 @@ class FmpProvider:
             cash_fuente=cash_fuente,
             balance_fuente=balance_fuente,
         )
+
+        # D-YF4-2: si los tres bloques están vacíos, ceder paso al siguiente proveedor.
+        if (
+            not result.income_statements
+            and not result.balance_sheets
+            and not result.cash_flows
+        ):
+            raise ProviderUnavailable("fmp_sin_estados")
 
         # Abort-check preservado (Decisión #8): con hueco de datos no se pide
         # key-metrics (el llamador devuelve el mensaje de datos insuficientes).

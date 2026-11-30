@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from investbot import ai_rewrite, fmp_provider, fund_card, summary
+from investbot.fundamentals import ProviderUnavailable
 from investbot.symbol_resolver import Candidate
 from investbot import market_data as md
 from investbot.fund_card import (
@@ -337,21 +338,23 @@ def _fmp_router(annual_income_status):
     return handler, seen
 
 
-async def test_rt_fmp_income_statement_anual_con_402_ya_no_aborta_y_queda_vacio():
+async def test_rt_fmp_income_statement_anual_con_402_cede_al_siguiente_proveedor():
     handler, seen = _fmp_router(402)
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    result = await fmp_provider.FmpProvider(http, "k").fetch("SYNT", quarters=4)
-    assert result.income_a == [] and result.income_q == []
-    assert ("income-statement", None) in seen or ("income-statement", "annual") in seen
+    with pytest.raises(ProviderUnavailable) as exc_info:
+        await fmp_provider.FmpProvider(http, "k").fetch("SYNT", quarters=4)
+    assert exc_info.value.code == "fmp_sin_estados"
+    assert any("income-statement" in p for p, _ in seen)
     await http.aclose()
 
 
-async def test_rt_fmp_income_statement_anual_con_error_de_fmp_no_propaga_ni_una_vez_mas():
+async def test_rt_fmp_income_statement_anual_con_error_de_fmp_cede_al_siguiente_proveedor():
     for status in (429, 500, 401):
         handler, _ = _fmp_router(status)
         http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        result = await fmp_provider.FmpProvider(http, "k").fetch("SYNT", quarters=4)
-        assert result.income_a == []
+        with pytest.raises(ProviderUnavailable) as exc_info:
+            await fmp_provider.FmpProvider(http, "k").fetch("SYNT", quarters=4)
+        assert exc_info.value.code == "fmp_sin_estados"
         await http.aclose()
 
 

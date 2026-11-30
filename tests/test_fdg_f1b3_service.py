@@ -427,13 +427,14 @@ _ESPERADOS = {
     "sin_cik", "sin_facts", "no_disponible_temporal", "circuito_abierto", "ua_no_configurado",
     "cache_antiguo", "respuesta_demasiado_grande", "redireccion_inesperada",
     "respuesta_inesperada", "bloqueado_por_sec",
+    "fmp_sin_estados", "yf_sin_datos",
 }
 
 
 def test_fdg_tcs24_el_enum_es_parse_codes_mas_los_codigos_de_servicio_y_nada_mas():
     assert FALLBACK_CODES == _ESPERADOS
     assert PARSE_CODES < FALLBACK_CODES
-    assert F.SOURCES == {"sec_edgar", "fmp"}
+    assert F.SOURCES == {"sec_edgar", "fmp", "yfinance"}
 
 
 @pytest.mark.parametrize("libre", ["texto libre", "", "SIN_CIK", "sin_cik ", "sin_cik\n", "valor_atipico2"])

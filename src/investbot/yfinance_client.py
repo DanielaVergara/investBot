@@ -147,3 +147,122 @@ def get_snapshot(ticker: str) -> Optional[YFSnapshot]:
         currency=currency,
         beta=beta,
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class YFFinancials:
+    income: list[dict]
+    balance: list[dict]
+    cashflow: list[dict]
+
+
+_INCOME_MAP = {
+    "Total Revenue": "revenue",
+    "Net Income": "netIncome",
+    "Cost Of Revenue": "costOfRevenue",
+    "Tax Provision": "incomeTaxExpense",
+    "Pretax Income": "incomeBeforeTax",
+    "Interest Expense": "interestExpense",
+    "Diluted Average Shares": "weightedAverageShsOutDil",
+    "Basic Average Shares": "weightedAverageShsOut",
+    "Diluted EPS": "eps",
+}
+
+_BALANCE_MAP = {
+    "Current Assets": "totalCurrentAssets",
+    "Current Liabilities": "totalCurrentLiabilities",
+    "Current Debt": "shortTermDebt",
+    "Long Term Debt": "longTermDebt",
+}
+
+_CASHFLOW_MAP = {
+    "Operating Cash Flow": "operatingCashFlow",
+    "Capital Expenditure": "capitalExpenditure",
+    "Free Cash Flow": "freeCashFlow",
+}
+
+_MAX_PERIODS = 5
+
+
+def _extract_val(df, row_label: str, col) -> Optional[float]:
+    if row_label not in df.index:
+        return None
+    try:
+        v = df.at[row_label, col]
+    except Exception:
+        return None
+    if isinstance(v, bool):
+        return None
+    try:
+        val = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
+
+
+def _df_to_dicts(df, field_map: dict, required_key: str) -> list[dict]:
+    if df is None or df.empty:
+        return []
+    cols = list(df.columns)[:_MAX_PERIODS]
+    result = []
+    for col in cols:
+        entry: dict = {}
+        for row_label, motor_key in field_map.items():
+            val = _extract_val(df, row_label, col)
+            if val is not None:
+                entry[motor_key] = val
+        if required_key in entry:
+            result.append(entry)
+    return result
+
+
+def _df_to_income_dicts(df) -> list[dict]:
+    return _df_to_dicts(df, _INCOME_MAP, "revenue")
+
+
+def _df_to_balance_dicts(df) -> list[dict]:
+    return _df_to_dicts(df, _BALANCE_MAP, "totalCurrentAssets")
+
+
+def _df_to_cashflow_dicts(df) -> list[dict]:
+    return _df_to_dicts(df, _CASHFLOW_MAP, "operatingCashFlow")
+
+
+def get_financials(ticker: str) -> Optional[YFFinancials]:
+    if not isinstance(ticker, str) or not _TICKER_RE.fullmatch(ticker):
+        return None
+
+    try:
+        t = yf.Ticker(ticker)
+
+        income_rows: list[dict] = []
+        try:
+            df = t.income_stmt
+            income_rows = _df_to_income_dicts(df)
+        except Exception as exc:
+            logger.warning("yfinance income_stmt error %s ticker=%s", type(exc).__name__, ticker)
+
+        balance_rows: list[dict] = []
+        try:
+            df = t.balance_sheet
+            balance_rows = _df_to_balance_dicts(df)
+        except Exception as exc:
+            logger.warning("yfinance balance_sheet error %s ticker=%s", type(exc).__name__, ticker)
+
+        cashflow_rows: list[dict] = []
+        try:
+            df = t.cashflow
+            cashflow_rows = _df_to_cashflow_dicts(df)
+        except Exception as exc:
+            logger.warning("yfinance cashflow error %s ticker=%s", type(exc).__name__, ticker)
+
+        if not income_rows or not balance_rows or not cashflow_rows:
+            return None
+
+        return YFFinancials(income=income_rows, balance=balance_rows[:1], cashflow=cashflow_rows)
+
+    except Exception as exc:
+        logger.warning("yfinance get_financials error %s ticker=%s", type(exc).__name__, ticker)
+        return None

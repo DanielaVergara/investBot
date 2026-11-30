@@ -647,8 +647,8 @@ def test_fdg_f1b3_bot_con_ua_valido_cablea_edgar_y_fmp_con_el_cliente_sec_compar
     clients = captured["clients"]
     servicio = clients.fundamentals
     assert isinstance(servicio, FundamentalsService)
-    assert [p.name for p in servicio._providers] == ["sec_edgar", "fmp"]
-    edgar, fmp = servicio._providers
+    assert [p.name for p in servicio._providers] == ["sec_edgar", "fmp", "yfinance"]
+    edgar, fmp, _yf = servicio._providers
     assert edgar._http is clients.sec_edgar_http and edgar._user_agent == UA_VALIDO
     assert fmp._http is clients.fmp_http
     assert "ana@ejemplo.test" not in repr(clients)

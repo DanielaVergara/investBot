@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from investbot import fmp_client, fmp_provider
+from investbot.fundamentals import ProviderUnavailable
 
 KEY = "CANARY-SB-FMP-KEY-0123456789"
 PREMIUM_BODY = "Special Endpoint : this symbol is not available under your current subscription"
@@ -172,8 +173,9 @@ async def fetch(handler):
 @pytest.mark.parametrize("which,attr", [("cash", "cash_a"), ("balance", "balance_a")])
 async def test_sb_ca2_premium_en_el_anual_deja_vacio_sin_excepcion(which, attr):
     handler, seen = router(which, 402, PREMIUM_BODY)
-    result = await fetch(handler)
-    assert getattr(result, attr) == []
+    with pytest.raises(ProviderUnavailable) as exc_info:
+        await fetch(handler)
+    assert exc_info.value.code == "fmp_sin_estados"
     assert any(path == ANNUAL_PATHS[which] and period != "quarter" for path, period in seen)
 
 

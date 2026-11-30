@@ -47,6 +47,7 @@ from investbot import (
     treasury_client,
     valuation,
     yfinance_client,
+    yfinance_provider,
 )
 
 logger = logging.getLogger(__name__)
@@ -594,7 +595,10 @@ async def fetch_and_analyze_parts(
     # de abajo se mantiene aquí; `skip_own_metrics` evita pedir key-metrics
     # cuando quote/profile vienen vacíos, igual que antes.
     fundamentals_service = clients.fundamentals or fundamentals.FundamentalsService(
-        [fmp_provider.FmpProvider(clients.fmp_http, clients.fmp_api_key)]
+        [
+            fmp_provider.FmpProvider(clients.fmp_http, clients.fmp_api_key),
+            yfinance_provider.YFinanceProvider(),
+        ]
     )
     try:
         fundamentals_result = await fundamentals_service.get(
@@ -606,6 +610,16 @@ async def fetch_and_analyze_parts(
             _mkt["abort_reason"] = None
             _mkt["fallback_codes"] = getattr(_exc, "fallback_codes", ())
         raise
+    # D-YF4-8: todos los proveedores en la cadena cedieron (ninguno pudo servir).
+    if fundamentals_result is None:
+        if _mkt is not None:
+            if not quote or not profile:
+                _mkt["abort_reason"] = "sin_mercado"
+                _mkt["fallback_codes"] = ()
+            else:
+                _mkt["abort_reason"] = "sin_estados"
+                _mkt["fallback_codes"] = ()
+        return [f"No pude obtener suficientes datos de {ticker} para analizarlo ahora mismo."]
     income_statements = fundamentals_result.income_statements
     income_statements_fuente = fundamentals_result.income_fuente
     cash_flows = fundamentals_result.cash_flows
