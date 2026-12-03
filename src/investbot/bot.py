@@ -206,6 +206,9 @@ def build_application(
         sec_user_agent=sec_edgar_user_agent,
         finnhub_search=_finnhub_search_enabled(),
     )
+    # D-IT5-4: feature flag de gráficas (ausente o 0 = deshabilitado).
+    charts_enabled = os.environ.get("INVESTBOT_CHARTS_ENABLED", "").strip() == "1"
+
     clients = query_handler.Clients(
         fmp_http=fmp_http,
         fred_http=fred_http,
@@ -221,6 +224,7 @@ def build_application(
         fundamentals=fundamentals_service,
         market_data=market_service,
         resolver=resolver,
+        charts_enabled=charts_enabled,
     )
     rate_limiter = security.InMemoryRateLimiter(max_requests=10, window_seconds=60.0)
 

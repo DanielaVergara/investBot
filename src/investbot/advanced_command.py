@@ -44,6 +44,8 @@ from investbot import (
     summary,
 )
 from investbot.advanced_scoring import (
+    AltmanZResult,
+    PiotroskiResult,
     calculate_altman_z,
     calculate_altman_z_prime_prime,
     calculate_beneish_m_score,
@@ -162,6 +164,107 @@ _ETIQUETA_LEGIBLE = {
     "bajo": "bajo",
     "no_disponible": "no disponible",
 }
+
+# D-IT5-2: etiquetas legibles para los 9 criterios del Piotroski F-Score.
+# Texto fijo del bot, nunca interpolado de APIs.
+_CRITERIO_LABELS = {
+    "roa_positivo": "ROA positivo (ganancia neta > 0)",
+    "cfo_positivo": "CFO positivo (flujo operativo > 0)",
+    "roa_creciente": "ROA creciente año a año",
+    "cfo_mayor_utilidad": "CFO > utilidad contable",
+    "apalancamiento_decreciente": "Apalancamiento decreciente",
+    "liquidez_creciente": "Liquidez corriente creciente",
+    "sin_dilucion": "Sin dilución de acciones",
+    "margen_bruto_creciente": "Margen bruto creciente",
+    "rotacion_activos_creciente": "Rotación de activos creciente",
+}
+
+# Coeficientes de los modelos Altman (texto fijo del bot).
+_ALTMAN_Z_COEFS = {"a": 1.2, "b": 1.4, "c": 3.3, "d": 0.6, "e": 1.0}
+_ALTMAN_ZPP_COEFS = {"a": 6.56, "b": 3.26, "c": 6.72, "d": 1.05}
+
+_ALTMAN_COMPONENTE_NOMBRES = {
+    "a": "Capital de Trabajo / Activos",
+    "b": "Utilidades Retenidas / Activos",
+    "c": "EBIT / Activos",
+    "d": "Cap. Mercado / Pasivos",
+    "e": "Ventas / Activos",
+}
+
+
+def _fmt_criterio_valor(val: float) -> str:
+    """Formatea un valor de criterio Piotroski:
+    - |val| >= 1_000_000  → millones/miles de millones con sufijo
+    - |val| < 10          → 4 decimales (ratio)
+    - resto               → 2 decimales
+    """
+    abs_val = abs(val)
+    if abs_val >= 1_000_000_000:
+        return f"${val / 1_000_000_000:.2f}B"
+    if abs_val >= 1_000_000:
+        return f"${val / 1_000_000:.2f}M"
+    if abs_val >= 1_000:
+        return f"${val / 1_000:.2f}K"
+    if abs_val < 10:
+        return f"{val:.4f}"
+    return f"{val:.2f}"
+
+
+def _build_altman_formula_lines(altman: AltmanZResult, variant: str = "z") -> list[str]:
+    """D-IT5-1: retorna las líneas de componente A-E (o A-D para Z'') con
+    el valor y la contribución ponderada. Lista vacía si no disponible.
+    Texto plano (sin parse_mode), caracteres × y → son Unicode válidos."""
+    if not altman.disponible:
+        return []
+    coefs = _ALTMAN_ZPP_COEFS if variant == "zpp" else _ALTMAN_Z_COEFS
+    componentes = [
+        ("a", altman.a),
+        ("b", altman.b),
+        ("c", altman.c),
+        ("d", altman.d),
+    ]
+    if variant != "zpp":
+        componentes.append(("e", altman.e))
+
+    lineas: list[str] = []
+    for letra, valor in componentes:
+        if valor is None:
+            continue
+        coef = coefs[letra]
+        contribucion = coef * valor
+        nombre = _ALTMAN_COMPONENTE_NOMBRES[letra]
+        lineas.append(
+            f"  {letra.upper()} ({nombre}): {valor:.4f}  →  {coef} × {valor:.4f} = {contribucion:.4f}"
+        )
+    if altman.z is not None:
+        lineas.append(f"  Z = {altman.z:.4f}  (zona: {altman.zona})")
+    return lineas
+
+
+def _build_piotroski_criterios_lines(piotroski: PiotroskiResult) -> list[str]:
+    """D-IT5-2: retorna las líneas de los 9 criterios con ✓/✗/– y valores.
+    Texto plano (sin parse_mode). Degrada con gracia si valores es None."""
+    lineas: list[str] = []
+    for criterio in piotroski.criterios:
+        if criterio.cumplido is True:
+            simbolo = "✓"
+        elif criterio.cumplido is False:
+            simbolo = "✗"
+        else:
+            simbolo = "–"
+        nombre_legible = _CRITERIO_LABELS.get(criterio.nombre, criterio.nombre)
+        # Valores numéricos del criterio (si disponibles y no vacíos)
+        valores_txt = ""
+        if criterio.cumplido is not None and criterio.valores:
+            partes = [
+                f"{k} = {_fmt_criterio_valor(v)}"
+                for k, v in criterio.valores.items()
+                if v is not None
+            ]
+            if partes:
+                valores_txt = ": " + ", ".join(partes)
+        lineas.append(f"  [{simbolo}] {nombre_legible}{valores_txt}")
+    return lineas
 
 
 def _build_message(
@@ -333,6 +436,10 @@ def _build_message(
                 f" [Z'': no calculable — faltan: {', '.join(altman_pp.campos_faltantes)}]"
             )
         lineas.append(linea_altman)
+        # D-IT5-1: componentes de la fórmula con valores reales
+        lineas.extend(_build_altman_formula_lines(altman, variant="z"))
+        if altman_pp is not None and altman_pp.disponible:
+            lineas.extend(_build_altman_formula_lines(altman_pp, variant="zpp"))
     else:
         lineas.append(
             "Altman Z-Score: no calculable con los datos disponibles "
@@ -347,6 +454,8 @@ def _build_message(
             f"Piotroski F-Score: {piotroski.puntaje}/{piotroski.criterios_evaluables} "
             f"evaluables ({len(no_evaluables)} no disponibles: {', '.join(no_evaluables)})"
         )
+    # D-IT5-2: desglose de criterios con valores reales
+    lineas.extend(_build_piotroski_criterios_lines(piotroski))
 
     lineas.append(f"Beneish M-Score: {beneish.motivo.replace('_', ' ')}")
 

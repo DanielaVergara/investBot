@@ -199,6 +199,9 @@ class Clients:
     # idéntica a HEAD. Estado de resolución: solo cachés de instancia del
     # resolver, nunca `user_data`/`chat_data`.
     resolver: Optional[symbol_resolver.SymbolResolver] = field(default=None, repr=False)
+    # D-IT5-4: feature flag de gráficas de tendencia. Default False (ausente =
+    # deshabilitado). Se activa con la env var INVESTBOT_CHARTS_ENABLED=1.
+    charts_enabled: bool = False
 
 
 def _resolver_for(clients: Clients) -> symbol_resolver.SymbolResolver:
@@ -1015,6 +1018,12 @@ async def fetch_and_analyze_parts(
             source=fundamentals_result.source,
             fallback_codes=fundamentals_result.fallback_codes,
             market_provenance=market_provenance,
+            # D-IT5-4: series históricas para la gráfica de tendencia.
+            # Las etiquetas usan str(s.get("date") or "")[:4] (S-IT5-5).
+            chart_revenue_series=revenue_historial,
+            chart_eps_series=eps_historial,
+            chart_fcf_series=fcf_historial,
+            chart_labels=[str(s.get("date") or "")[:4] for s in income_statements],
         )
 
     if use_short_summary:
@@ -1051,6 +1060,8 @@ async def fetch_and_analyze_parts(
         balance_sheet_fuente=balance_fuente,
         income_statement_fuente=income_statements_fuente,
         cash_flow_fuente=cash_flow_fuente,
+        eps_ttm=eps_ttm,
+        y_value=y_value,
         # Procedencia (CA-23, 4.10 pt 6): enum cerrado + códigos de respaldo.
         # Los avisos de deuda/intereses ausentes se derivan de `None` + `source`
         # dentro de `summary` (nada nuevo en `FundamentalsResult`).
@@ -1267,6 +1278,35 @@ async def _ask_ventana(reply_fn, ticker: str, escenario: str) -> None:
     await reply_fn(ASK_VENTANA_MSG, reply_markup=InlineKeyboardMarkup(buttons))
 
 
+def _maybe_generate_chart(sink: dict, ticker: str) -> Optional[bytes]:
+    """D-IT5-4: genera el PNG de tendencia a partir del sink.  Retorna None
+    si el feature flag está apagado, si faltan las series o si ocurre
+    cualquier excepción (incluyendo ValueError para series vacías).  Nunca
+    propaga excepciones al llamador."""
+    if not sink.get("charts_enabled"):
+        return None
+    try:
+        from investbot import charts  # import local: si matplotlib no está, falla aquí
+        labels = sink.get("chart_labels") or []
+        revenue = sink.get("chart_revenue_series") or []
+        eps_series = sink.get("chart_eps_series") or []
+        fcf_series = sink.get("chart_fcf_series") or []
+        if not labels:
+            return None
+        return charts.generate_trend_chart(
+            ticker=ticker,
+            labels=labels,
+            revenue=revenue,
+            eps=eps_series,
+            fcf=fcf_series,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "No se pudo generar el chart para %s: %s", sanitize_for_log(ticker), exc
+        )
+        return None
+
+
 def build_query_handlers(
     get_conn: Callable[[], sqlite3.Connection],
     clients: Clients,
@@ -1449,15 +1489,19 @@ def build_query_handlers(
         perfil = profile["perfil"] if profile is not None else "moderado"
 
         chat_id = str(update.effective_chat.id)
+        # D-IT5-4: pasar reply_photo_fn para el chart (texto libre).
+        _photo_fn = getattr(getattr(query, "message", None), "reply_photo", None)
         await _run_analysis(
             query.edit_message_text, ticker, perfil, chat_id,
             escenario_elegido=escenario, ventana_trimestres=ventana,
+            reply_photo_fn=_photo_fn,
         )
 
     async def _run_analysis(
         reply_fn, ticker: str, perfil: str, chat_id: str, *,
         escenario_elegido: str = "conservador",
         ventana_trimestres: int = VENTANA_TRIMESTRES_LARGO,
+        reply_photo_fn=None,
     ) -> None:
         # Hallazgo 1 de `security` (BLOQUEANTE): único choke-point compartido
         # por texto libre (vía la cadena tk:/esc:/vent:) y por cualquier
@@ -1639,8 +1683,25 @@ def build_query_handlers(
 
         chunks = _with_continuation_prefixes(chunks)
 
+        # D-IT5-4: preparar chart antes de las entregas (generación en memoria).
+        # Se pone `charts_enabled` en el sink para que `_maybe_generate_chart`
+        # pueda leerlo.
+        if isinstance(explain_context_sink, dict):
+            explain_context_sink["charts_enabled"] = clients.charts_enabled
+        chart_bytes: Optional[bytes] = None
+        if reply_photo_fn is not None:
+            chart_bytes = _maybe_generate_chart(explain_context_sink, ticker)
+
         if loading_msg is None:
             await _deliver_all(reply_fn, None, chunks, ticker, last_reply_markup=keyboard, **kwargs)
+            if chart_bytes is not None:
+                try:
+                    await reply_photo_fn(
+                        photo=chart_bytes,
+                        caption=f"Tendencia histórica {ticker} (Revenue · EPS · FCF)",
+                    )
+                except TelegramError as exc:
+                    logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
             return
 
         try:
@@ -1653,11 +1714,27 @@ def build_query_handlers(
                 "No se pudo editar el mensaje final para %s — %s", ticker, exc
             )
             await _deliver_all(reply_fn, None, chunks, ticker, last_reply_markup=keyboard, **kwargs)
+            if chart_bytes is not None:
+                try:
+                    await reply_photo_fn(
+                        photo=chart_bytes,
+                        caption=f"Tendencia histórica {ticker} (Revenue · EPS · FCF)",
+                    )
+                except TelegramError as exc:
+                    logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
             return
 
         await _deliver_all(
             reply_fn, loading_msg, chunks[1:], ticker, last_reply_markup=keyboard, **kwargs
         )
+        if chart_bytes is not None:
+            try:
+                await reply_photo_fn(
+                    photo=chart_bytes,
+                    caption=f"Tendencia histórica {ticker} (Revenue · EPS · FCF)",
+                )
+            except TelegramError as exc:
+                logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
 
     return [
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text),

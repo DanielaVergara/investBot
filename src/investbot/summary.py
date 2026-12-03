@@ -528,6 +528,32 @@ def _escenario_header(nombre_clave: str, escenario_elegido: Optional[str]) -> st
     return titulo
 
 
+def build_valuation_formula_detail(
+    *,
+    eps_ttm: Optional[float],
+    y_value: Optional[float],
+    peer_comparison: Optional[dict],
+) -> Optional[str]:
+    """D-IT5-3: línea(s) en Markdown legado con los valores clave conocidos
+    para los modelos de Valor Justo.  Retorna `None` si ningún valor está
+    disponible.  El output se pasa siempre por `_escape_markdown_legacy`
+    aunque los valores sean floats (obligatorio según security, Sección 8
+    nota 3 del SDD)."""
+    partes: list[str] = []
+    if eps_ttm is not None:
+        partes.append(f"EPS (TTM) = ${eps_ttm:.2f}")
+    if y_value is not None:
+        partes.append(f"Y (tasa libre de riesgo) = {y_value * 100:.2f}%")
+    if isinstance(peer_comparison, dict):
+        per_cons = peer_comparison.get("per_conservador")
+        if per_cons is not None:
+            partes.append(f"PER peers (conservador) = {per_cons:.1f}")
+    if not partes:
+        return None
+    texto = " · ".join(partes)
+    return _escape_markdown_legacy(f"_(valores clave para los modelos: {texto})_")
+
+
 def build_valuation_scenarios_section(
     scenarios: dict,
     precio_actual: float,
@@ -641,10 +667,35 @@ def build_valuation_scenarios_section(
         # Iter-2: ningún modelo pudo calcularse a nivel base -> por
         # construcción, los 3 escenarios quedan en None (Spec Patch Iter-4,
         # C1) -> se omite por completo la sección de clasificación abajo.
+        # D-IT5-5: texto más claro con motivos por modelo + qué mirar.
         lines.append(
-            "\nNo fue posible valorar la empresa con los datos disponibles "
-            "(ningún modelo pudo calcularse). Igual te muestro el resto del "
-            "análisis abajo."
+            "\nNo fue posible valorar la empresa con los datos disponibles. "
+            "Igual te muestro el resto del análisis abajo."
+        )
+        if excluidos_base:
+            lines.append("\nPor qué no se calculó ningún modelo:")
+            for item in excluidos_base:
+                if not isinstance(item, dict):
+                    continue
+                modelo = item.get("modelo")
+                modelo_label = (
+                    MODELO_LABELS_CORTO.get(modelo, "Modelo desconocido")
+                    if isinstance(modelo, str)
+                    else "Modelo desconocido"
+                )
+                if item.get("motivo") == "peers_validos_insuficientes":
+                    motivo_label = (
+                        "no hay suficientes comparables con PER válido esta consulta "
+                        f"(mínimo {MIN_PEERS_VALIDOS_PARA_MULTIPLOS}, hubo {n_peers_validos})"
+                    )
+                else:
+                    motivo_label = (
+                        motivo_texto(item.get("motivo"), item.get("detalle")) or MOTIVO_GENERICO
+                    )
+                lines.append(f"- {modelo_label}: {motivo_label}.")
+        lines.append(
+            "\nQué mirar en su lugar: los pilares de buena empresa, el encaje "
+            "de riesgo y los ratios clave que aparecen más abajo."
         )
         return "\n".join(lines)
 
@@ -1356,6 +1407,8 @@ def build_summary_parts(
     deuda_ausente_fmp: bool = False,
     beta_por_defecto: bool = False,
     market_provenance: Optional[dict] = None,
+    eps_ttm: Optional[float] = None,
+    y_value: Optional[float] = None,
 ) -> list[str]:
     """Arma la respuesta completa, estilo "explícamelo como si fuera tonto",
     y devuelve la lista de secciones sin unir (ya filtrada de `None`) — es
@@ -1422,10 +1475,19 @@ def build_summary_parts(
     extras_section = build_extras_section(extras, source=source)
 
     edgar = source == SOURCE_EDGAR
+    _valuation_base = build_valuation_scenarios_section(
+        scenarios, precio_actual, n_peers_validos, escenario_elegido=escenario_elegido
+    )
+    _formula_detail = build_valuation_formula_detail(
+        eps_ttm=eps_ttm,
+        y_value=y_value,
+        peer_comparison=peer_comparison,
+    )
+    _valuation_text = (
+        f"{_valuation_base}\n{_formula_detail}" if _formula_detail else _valuation_base
+    )
     valuation_section = _con_linea(
-        build_valuation_scenarios_section(
-            scenarios, precio_actual, n_peers_validos, escenario_elegido=escenario_elegido
-        ),
+        _valuation_text,
         _linea_bloque("valoracion", edgar=edgar, market_provenance=market_provenance),
     )
     pillars_section = _con_linea(
