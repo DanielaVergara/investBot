@@ -44,6 +44,7 @@ FALLBACK_CODES = PARSE_CODES | frozenset(
         "redireccion_inesperada",
         "respuesta_inesperada",
         "bloqueado_por_sec",
+        "edgar_sin_estados",
         "fmp_sin_estados",
         "yf_sin_datos",
     }

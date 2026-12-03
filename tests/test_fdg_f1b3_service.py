@@ -427,7 +427,7 @@ _ESPERADOS = {
     "sin_cik", "sin_facts", "no_disponible_temporal", "circuito_abierto", "ua_no_configurado",
     "cache_antiguo", "respuesta_demasiado_grande", "redireccion_inesperada",
     "respuesta_inesperada", "bloqueado_por_sec",
-    "fmp_sin_estados", "yf_sin_datos",
+    "edgar_sin_estados", "fmp_sin_estados", "yf_sin_datos",
 }
 
 

@@ -89,7 +89,14 @@ class EdgarProvider:
             del raw  # el documento crudo (hasta 12 MiB, ~70 MB parseado) no se retiene
         if outcome.result is None:
             raise ProviderUnavailable(outcome.code)  # type: ignore[arg-type]
-        return _to_result(outcome.result)
+        result = _to_result(outcome.result)
+        if (
+            not result.income_statements
+            and not result.balance_sheets
+            and not result.cash_flows
+        ):
+            raise ProviderUnavailable("edgar_sin_estados")
+        return result
 
     def _submissions_confirm(self, cik: str, ticker: str) -> bool:
         """CS-15: si `submissions` YA esta en cache, su lista `tickers` debe
