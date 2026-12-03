@@ -1281,7 +1281,7 @@ def _json_handler(sections: list[str]):
 # --- CA-12 / CA-32: body del rewrite, timeout propio, 0 reintentos -------------
 
 
-async def test_ca12_body_del_rewrite_json_mime_2048_sin_schema_ni_campos_prohibidos():
+async def test_ca12_body_del_rewrite_json_mime_sin_schema_ni_campos_prohibidos():
     capturas = []
 
     def handler(request):
@@ -1293,7 +1293,7 @@ async def test_ca12_body_del_rewrite_json_mime_2048_sin_schema_ni_campos_prohibi
     body = request_body(capturas[0])
     assert set(body) == {"systemInstruction", "contents", "generationConfig"}
     assert body["generationConfig"] == {
-        "maxOutputTokens": 2048,
+        "maxOutputTokens": ai_rewrite.REWRITE_MAX_OUTPUT_TOKENS,
         "responseMimeType": "application/json",
         "thinkingConfig": {"thinkingLevel": "minimal"},
     }
@@ -1305,7 +1305,7 @@ async def test_ca12_body_del_rewrite_json_mime_2048_sin_schema_ni_campos_prohibi
     assert not (prohibidas & set(body))
     assert capturas[0].headers["x-goog-api-key"] == DUMMY_KEY
     assert capturas[0].url.query == b""
-    assert ai_rewrite.REWRITE_MAX_OUTPUT_TOKENS == 2048
+    assert ai_rewrite.REWRITE_MAX_OUTPUT_TOKENS >= 3000
 
 
 async def test_ca32_el_rewrite_usa_rewrite_timeout_y_no_el_de_las_explicaciones():

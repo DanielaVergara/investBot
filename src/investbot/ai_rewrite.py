@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 # pensamiento cuentan contra este tope, así que es un techo de seguridad
 # contra una generación fuera de control, no un objetivo. `MAX_TOKENS` es
 # falla con fallback al texto original.
-REWRITE_MAX_OUTPUT_TOKENS = 2048
+REWRITE_MAX_OUTPUT_TOKENS = 3000
 _REWRITE_MIME_TYPE = "application/json"
 
 # Tope de longitud por sección ya reconstruida (3.14/P-7):
