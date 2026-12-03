@@ -668,12 +668,19 @@ def build_valuation_scenarios_section(
         # construcción, los 3 escenarios quedan en None (Spec Patch Iter-4,
         # C1) -> se omite por completo la sección de clasificación abajo.
         # D-IT5-5: texto más claro con motivos por modelo + qué mirar.
-        lines.append(
-            "\nNo fue posible valorar la empresa con los datos disponibles. "
-            "Igual te muestro el resto del análisis abajo."
-        )
+        # Variantes rotadas por ticker para que no siempre sea el mismo texto.
+        _no_calcula_intros = [
+            "\nNo fue posible estimar el valor de esta empresa con los datos disponibles. "
+            "Igual te muestro el resto del análisis abajo.",
+            "\nCon lo que tengo disponible no pude calcular un precio justo para esta empresa. "
+            "Igual te muestro el resto del análisis abajo.",
+            "\nEsta empresa queda fuera del alcance de mis modelos de valuación por ahora. "
+            "Igual te muestro el resto del análisis abajo.",
+        ]
+        _hash_seed = int(abs(precio_actual * 100)) if precio_actual else 0
+        lines.append(_no_calcula_intros[_hash_seed % len(_no_calcula_intros)])
         if excluidos_base:
-            lines.append("\nPor qué no se calculó ningún modelo:")
+            lines.append("\nPor qué no se pudo calcular ningún modelo:")
             for item in excluidos_base:
                 if not isinstance(item, dict):
                     continue
@@ -693,10 +700,13 @@ def build_valuation_scenarios_section(
                         motivo_texto(item.get("motivo"), item.get("detalle")) or MOTIVO_GENERICO
                     )
                 lines.append(f"- {modelo_label}: {motivo_label}.")
-        lines.append(
+        _que_mirar = [
             "\nQué mirar en su lugar: los pilares de buena empresa, el encaje "
-            "de riesgo y los ratios clave que aparecen más abajo."
-        )
+            "de riesgo y los ratios clave que aparecen más abajo.",
+            "\nMientras tanto: fijate en los pilares, los ratios de calidad y "
+            "el encaje con tu perfil de riesgo abajo.",
+        ]
+        lines.append(_que_mirar[_hash_seed % len(_que_mirar)])
         return "\n".join(lines)
 
     lines.append(

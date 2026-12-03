@@ -77,7 +77,7 @@ def generate_trend_chart(
             return [v / 1_000_000_000 for v in values], "B USD"
         return [v / 1_000_000 for v in values], "M USD"
 
-    fig, axes = plt.subplots(3, 1, figsize=(7, 8))
+    fig, axes = plt.subplots(3, 1, figsize=(8, 5.5))
     fig.suptitle(f"{ticker} — Tendencia histórica", fontsize=12)
 
     x_ticks = list(range(len(labels)))
@@ -89,6 +89,7 @@ def generate_trend_chart(
         if rev_vals:
             rev_scaled, rev_unit = _scale_revenue_fcf(rev_vals)
             ax0.plot(rev_idx, rev_scaled, color=_COLOR_REVENUE, marker="o")
+        ax0.grid(True, alpha=0.3)
         ax0.set_title("Revenue")
         ax0.set_ylabel(rev_unit if rev_vals else "M USD")
         ax0.set_xticks(x_ticks)
@@ -99,6 +100,8 @@ def generate_trend_chart(
         eps_idx, eps_vals = _filter_series(eps)
         if eps_vals:
             ax1.plot(eps_idx, eps_vals, color=_COLOR_EPS, marker="o")
+        ax1.axhline(0, color="gray", linewidth=0.5, linestyle="--")
+        ax1.grid(True, alpha=0.3)
         ax1.set_title("EPS")
         ax1.set_ylabel("USD")
         ax1.set_xticks(x_ticks)
@@ -110,6 +113,8 @@ def generate_trend_chart(
         if fcf_vals:
             fcf_scaled, fcf_unit = _scale_revenue_fcf(fcf_vals)
             ax2.plot(fcf_idx, fcf_scaled, color=_COLOR_FCF, marker="o")
+        ax2.axhline(0, color="gray", linewidth=0.5, linestyle="--")
+        ax2.grid(True, alpha=0.3)
         ax2.set_title("FCF")
         ax2.set_ylabel(fcf_unit if fcf_vals else "M USD")
         ax2.set_xticks(x_ticks)

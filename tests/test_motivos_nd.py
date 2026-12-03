@@ -2223,8 +2223,8 @@ def test_nd_cs16_el_payload_de_vf_lleva_el_modelo_nuevo_en_la_clave_modelo():
 
 
 _SHA256_PROMPTS_HEAD = {
-    "SYSTEM_PROMPT_PASO_A_PASO": "b2424ca37b9cbd1416462b05c4289f431b50098a360ca268d1dac80f1cac7124",
-    "SYSTEM_PROMPT_EXPLAIN": "fc50b5dcef5278b9e25adc2535185092f96302bb1495ccffb005066fc31cb2f9",
+    "SYSTEM_PROMPT_PASO_A_PASO": "5c4fb8491f3081f6b0b8de4e09fe81b6dd000810141602718aabdb91008775f2",
+    "SYSTEM_PROMPT_EXPLAIN": "e98c8ae8c9001bec5b1bdd1e35f3f923332a0ebd3e2dbbd4e5fe6c3a24fdceba",
 }
 
 

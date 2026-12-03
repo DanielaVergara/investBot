@@ -5575,7 +5575,7 @@ def test_ca67_prompts_reglas_1_a_7_contiguas_y_contenido(nombre):
     assert numeros == [1, 2, 3, 4, 5, 6, 7]
     assert "5." in prompt and "modelo" in prompt
     assert "copialos" in prompt.replace("\n   ", " ")
-    assert "exactamente como están, con su símbolo y sus decimales" in prompt.replace("\n   ", " ")
+    assert "exactamente como están en el JSON, con símbolo y decimales" in prompt.replace("\n   ", " ")
     assert "español rioplatense" in prompt
     for prohibido in ("###" + "RESPUESTA" + "###", '{"respuesta"', "portugués"):
         assert prohibido not in prompt
@@ -5588,11 +5588,11 @@ def test_ca67_paso_a_paso_conserva_cuenta_y_ya_esta_calculada():
     assert "YA ESTÁ CALCULADA" in ai_explain.SYSTEM_PROMPT_PASO_A_PASO
 
 
-def test_ca11_tope_de_tokens_de_explicaciones_es_2048():
-    assert ai_explain.MAX_EXPLANATION_OUTPUT_TOKENS == 2048
+def test_ca11_tope_de_tokens_de_explicaciones_es_900():
+    assert ai_explain.MAX_EXPLANATION_OUTPUT_TOKENS == 900
 
 
-async def test_ca11_fetch_explanation_usa_2048_tokens_timeout_configurado_y_un_reintento(
+async def test_ca11_fetch_explanation_usa_900_tokens_timeout_configurado_y_un_reintento(
     gemini_sleeps,
 ):
     capturas = []
@@ -5609,7 +5609,7 @@ async def test_ca11_fetch_explanation_usa_2048_tokens_timeout_configurado_y_un_r
     )
     assert len(capturas) == 2 and gemini_sleeps.calls == [1.0]
     body = request_body(capturas[0])
-    assert body["generationConfig"]["maxOutputTokens"] == 2048
+    assert body["generationConfig"]["maxOutputTokens"] == 900
     assert capturas[0].extensions["timeout"]["read"] == 9.5
 
 

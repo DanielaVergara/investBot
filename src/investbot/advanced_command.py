@@ -165,6 +165,26 @@ _ETIQUETA_LEGIBLE = {
     "no_disponible": "no disponible",
 }
 
+# Traduce las claves internas de criterio.valores a etiquetas legibles para el usuario.
+_CRITERIO_VALOR_LABEL_MAP = {
+    "roa": "ROA",
+    "roa_actual": "ROA actual",
+    "roa_anterior": "ROA anterior",
+    "cfo": "Flujo operativo",
+    "lev_actual": "Endeudamiento actual",
+    "lev_anterior": "Endeudamiento anterior",
+    "liq_actual": "Liquidez actual",
+    "liq_anterior": "Liquidez anterior",
+    "shares_actual": "Acciones actuales",
+    "shares_anterior": "Acciones anteriores",
+    "margin_actual": "Margen bruto actual",
+    "margin_anterior": "Margen bruto anterior",
+    "rot_actual": "Rotación activos actual",
+    "rot_anterior": "Rotación activos anterior",
+    "utilidad": "Utilidad contable",
+    "cfo_val": "Flujo operativo",
+}
+
 # D-IT5-2: etiquetas legibles para los 9 criterios del Piotroski F-Score.
 # Texto fijo del bot, nunca interpolado de APIs.
 _CRITERIO_LABELS = {
@@ -234,10 +254,10 @@ def _build_altman_formula_lines(altman: AltmanZResult, variant: str = "z") -> li
         contribucion = coef * valor
         nombre = _ALTMAN_COMPONENTE_NOMBRES[letra]
         lineas.append(
-            f"  {letra.upper()} ({nombre}): {valor:.4f}  →  {coef} × {valor:.4f} = {contribucion:.4f}"
+            f"  {letra.upper()} ({nombre}): {valor:.3f}  →  {coef} × {valor:.3f} = {contribucion:.3f}"
         )
     if altman.z is not None:
-        lineas.append(f"  Z = {altman.z:.4f}  (zona: {altman.zona})")
+        lineas.append(f"  → Z-Score total: {altman.z:.2f}")
     return lineas
 
 
@@ -257,7 +277,7 @@ def _build_piotroski_criterios_lines(piotroski: PiotroskiResult) -> list[str]:
         valores_txt = ""
         if criterio.cumplido is not None and criterio.valores:
             partes = [
-                f"{k} = {_fmt_criterio_valor(v)}"
+                f"{_CRITERIO_VALOR_LABEL_MAP.get(k, k)} = {_fmt_criterio_valor(v)}"
                 for k, v in criterio.valores.items()
                 if v is not None
             ]

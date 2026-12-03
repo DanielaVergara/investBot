@@ -1692,16 +1692,19 @@ def build_query_handlers(
         if reply_photo_fn is not None:
             chart_bytes = _maybe_generate_chart(explain_context_sink, ticker)
 
+        _chart_caption = f"Tendencia histórica {ticker} (Revenue · EPS · FCF)"
+
+        async def _send_chart() -> None:
+            if chart_bytes is None or reply_photo_fn is None:
+                return
+            try:
+                await reply_photo_fn(photo=chart_bytes, caption=_chart_caption)
+            except TelegramError as exc:
+                logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
+
         if loading_msg is None:
             await _deliver_all(reply_fn, None, chunks, ticker, last_reply_markup=keyboard, **kwargs)
-            if chart_bytes is not None:
-                try:
-                    await reply_photo_fn(
-                        photo=chart_bytes,
-                        caption=f"Tendencia histórica {ticker} (Revenue · EPS · FCF)",
-                    )
-                except TelegramError as exc:
-                    logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
+            await _send_chart()
             return
 
         try:
@@ -1714,27 +1717,13 @@ def build_query_handlers(
                 "No se pudo editar el mensaje final para %s — %s", ticker, exc
             )
             await _deliver_all(reply_fn, None, chunks, ticker, last_reply_markup=keyboard, **kwargs)
-            if chart_bytes is not None:
-                try:
-                    await reply_photo_fn(
-                        photo=chart_bytes,
-                        caption=f"Tendencia histórica {ticker} (Revenue · EPS · FCF)",
-                    )
-                except TelegramError as exc:
-                    logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
+            await _send_chart()
             return
 
         await _deliver_all(
             reply_fn, loading_msg, chunks[1:], ticker, last_reply_markup=keyboard, **kwargs
         )
-        if chart_bytes is not None:
-            try:
-                await reply_photo_fn(
-                    photo=chart_bytes,
-                    caption=f"Tendencia histórica {ticker} (Revenue · EPS · FCF)",
-                )
-            except TelegramError as exc:
-                logger.warning("No se pudo enviar el chart para %s: %s", sanitize_for_log(ticker), exc)
+        await _send_chart()
 
     return [
         MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text),

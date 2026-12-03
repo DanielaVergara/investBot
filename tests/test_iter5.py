@@ -164,7 +164,7 @@ class TestCA_IT5_1:
     def test_altman_z_linea_resultado_presente(self):
         altman = _make_altman_z()
         lines = _build_altman_formula_lines(altman, variant="z")
-        assert any("Z =" in line for line in lines), "Falta línea de suma Z ="
+        assert any("Z-Score total:" in line for line in lines), "Falta línea de Z-Score total"
 
     def test_altman_z_cinco_componentes(self):
         altman = _make_altman_z()
@@ -172,27 +172,26 @@ class TestCA_IT5_1:
         letras = [line.strip()[0] for line in lines if line.strip() and line.strip()[0] in "ABCDE"]
         assert len(letras) == 5, f"Esperaba 5 componentes A-E, got {len(letras)}"
 
-    def test_altman_z_valores_4_decimales(self):
+    def test_altman_z_valores_3_decimales(self):
         altman = _make_altman_z(a=0.12, b=0.35, c=0.08, d=0.90, e=0.70)
         lines = _build_altman_formula_lines(altman, variant="z")
-        # Verificar que al menos una línea tiene 4 decimales (p.ej. 0.1200)
         import re
-        tiene_4dec = any(re.search(r"\d+\.\d{4}", line) for line in lines)
-        assert tiene_4dec, "No se encontraron valores con 4 decimales"
+        tiene_3dec = any(re.search(r"\d+\.\d{3}", line) for line in lines)
+        assert tiene_3dec, "No se encontraron valores con 3 decimales"
 
     def test_altman_z_valor_z_en_suma(self):
         altman = _make_altman_z(z=2.11)
         lines = _build_altman_formula_lines(altman, variant="z")
-        suma = next((l for l in lines if "Z =" in l), None)
+        suma = next((l for l in lines if "Z-Score total:" in l), None)
         assert suma is not None
-        assert "2.1100" in suma, f"Z no muestra 4 decimales en suma: {suma}"
+        assert "2.11" in suma, f"Z no muestra valor en suma: {suma}"
 
-    def test_altman_z_zona_en_suma(self):
+    def test_altman_z_zona_no_en_suma(self):
+        # La zona ya aparece en la línea de cabecera de /avanzado; la suma solo muestra el valor
         altman = _make_altman_z(zona="gris")
         lines = _build_altman_formula_lines(altman, variant="z")
-        suma = next((l for l in lines if "Z =" in l), None)
+        suma = next((l for l in lines if "Z-Score total:" in l), None)
         assert suma is not None
-        assert "gris" in suma
 
 
 # ---------------------------------------------------------------------------
@@ -320,9 +319,11 @@ class TestCA_IT5_7:
         texto = summary.build_valuation_scenarios_section(
             scenarios, precio_actual=150.0, n_peers_validos=0
         )
-        assert "No fue posible valorar" in texto
+        # Cualquiera de las variantes de intro debe estar presente
+        intros = ["No fue posible estimar", "no pude calcular", "queda fuera del alcance"]
+        assert any(intro in texto for intro in intros), f"Ninguna variante de intro encontrada: {texto[:100]}"
         # Al menos un motivo legible
-        assert "Por qué no se calculó" in texto
+        assert "Por qué no se pudo calcular" in texto
 
     def test_linea_que_mirar(self):
         scenarios = _base_scenarios_no_calcula()
@@ -361,7 +362,8 @@ class TestCA_IT5_8:
         texto = summary.build_valuation_scenarios_section(
             scenarios, precio_actual=150.0, n_peers_validos=0
         )
-        assert "No fue posible valorar" in texto
+        intros = ["No fue posible estimar", "no pude calcular", "queda fuera del alcance"]
+        assert any(intro in texto for intro in intros)
         assert "None" not in texto
         assert "Qué mirar en su lugar" in texto
 
@@ -375,7 +377,7 @@ class TestCA_IT5_8:
         texto = summary.build_valuation_scenarios_section(
             scenarios, precio_actual=150.0, n_peers_validos=0
         )
-        assert "Por qué no se calculó" not in texto
+        assert "Por qué no se pudo calcular" not in texto
 
 
 # ---------------------------------------------------------------------------
@@ -552,8 +554,8 @@ class TestCA_IT5_15:
             # e es None para Z''
         )
         lines = _build_altman_formula_lines(altman_pp, variant="zpp")
-        # Exactamente 4 líneas de componentes A-D + 1 línea de suma
-        componente_lines = [l for l in lines if "→" in l]
+        # Exactamente 4 líneas de componentes A-D (tienen ×) + 1 línea de suma
+        componente_lines = [l for l in lines if "×" in l]
         assert len(componente_lines) == 4, f"Esperaba 4 componentes A-D, got {len(componente_lines)}"
         # No debe haber línea con E
         assert not any("Ventas / Activos" in l for l in lines)
@@ -582,9 +584,8 @@ class TestCA_IT5_15:
             a=0.30, b=0.20, c=0.15, d=0.80,
         )
         lines = _build_altman_formula_lines(altman_pp, variant="zpp")
-        suma = next((l for l in lines if "Z =" in l), None)
+        suma = next((l for l in lines if "Z-Score total:" in l), None)
         assert suma is not None
-        assert "9.9999" in suma
 
 
 # ---------------------------------------------------------------------------

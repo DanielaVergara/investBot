@@ -237,7 +237,8 @@ def test_build_valuation_scenarios_section_0_de_3_modelos_no_fue_posible_valorar
         ],
     }
     text = summary.build_valuation_scenarios_section(scenarios, precio_actual=100.0, n_peers_validos=0)
-    assert "no fue posible valorar" in text.lower()
+    _intros = ["no fue posible estimar", "no pude calcular", "queda fuera del alcance"]
+    assert any(intro in text.lower() for intro in _intros)
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +324,8 @@ def test_combinar_clasificacion_omitida_0_de_3_modelos():
     assert "Barata" not in text
     assert "Cara" not in text
     assert "no se pudo determinar en este escenario" not in text
-    assert "no fue posible valorar" in text.lower()
+    _intros = ["no fue posible estimar", "no pude calcular", "queda fuera del alcance"]
+    assert any(intro in text.lower() for intro in _intros)
 
 
 # ---------------------------------------------------------------------------

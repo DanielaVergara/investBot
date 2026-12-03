@@ -147,7 +147,7 @@ def test_ca70_no_quedan_las_funciones_y_constantes_del_tope_viejo_y_existen_las_
     # constantes y funciones nuevas
     assert ai_explain._MAX_RESPUESTA_CHARS == 1800
     assert ai_explain._MIN_RESPUESTA_CHARS == 400
-    assert ai_explain._MAX_RAW_CHARS == 6000
+    assert ai_explain._MAX_RAW_CHARS == 3200
     assert ai_explain._TELEGRAM_LIMIT == TELEGRAM_MESSAGE_LIMIT == 4096
     assert ai_explain._MARGEN_TELEGRAM == 100
     assert callable(ai_explain._fit_respuesta) and callable(ai_explain._fit_leaf_message)
@@ -155,11 +155,11 @@ def test_ca70_no_quedan_las_funciones_y_constantes_del_tope_viejo_y_existen_las_
     assert not hasattr(ai_explain, "query_handler") and not hasattr(ai_explain, "TELEGRAM_MESSAGE_LIMIT")
 
 
-def test_ca80_tope_de_tokens_de_explicaciones_es_2048():
-    assert ai_explain.MAX_EXPLANATION_OUTPUT_TOKENS == 2048
+def test_ca80_tope_de_tokens_de_explicaciones_es_900():
+    assert ai_explain.MAX_EXPLANATION_OUTPUT_TOKENS == 900
 
 
-async def test_ca80_la_request_de_explicacion_lleva_max_output_tokens_2048():
+async def test_ca80_la_request_de_explicacion_lleva_max_output_tokens_900():
     capturas = []
 
     def handler(request):
@@ -167,7 +167,7 @@ async def test_ca80_la_request_de_explicacion_lleva_max_output_tokens_2048():
         return httpx.Response(200, json=gemini_response("Corto."))
 
     await ai_explain._fetch_explanation(**_fetch_kwargs(http_client=_client_with_handler(handler)))
-    assert request_body(capturas[0])["generationConfig"]["maxOutputTokens"] == 2048
+    assert request_body(capturas[0])["generationConfig"]["maxOutputTokens"] == 900
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +184,7 @@ def _texto_con_cifras(n_chars: int) -> str:
     return texto.rstrip()[: n_chars]
 
 
-@pytest.mark.parametrize("n_chars", [1200, 5000])
+@pytest.mark.parametrize("n_chars", [1200, 3000])
 async def test_ca71_la_respuesta_larga_sale_identica_tras_normalizar_sin_cortar_a_480(n_chars):
     texto = _texto_con_cifras(n_chars)
     if not texto.endswith("."):
@@ -664,8 +664,8 @@ def test_cs35_los_prompts_no_filtran_el_mecanismo_de_defensa(nombre, palabra):
 def test_cs35_los_prompts_incluyen_la_clausula_de_cantidades_con_letras_y_la_de_emojis(nombre):
     prompt = " ".join(getattr(ai_explain, nombre).split())
     assert (
-        'No escribas cantidades con letras ("el doble", "la mitad", "diez por ciento"): '
-        "comparar con palabras vagas sí, expresar una cantidad que no está en el JSON no."
+        'No expreses cantidades con letras ("el doble", "la mitad"): '
+        "comparar con palabras vagas sí, inventar una cifra no."
     ) in prompt
     assert "Tampoco uses emojis en el texto, salvo los encabezados." in prompt
 
@@ -1259,7 +1259,7 @@ async def test_ca85_golden_ren_narrativa():
 # ---------------------------------------------------------------------------
 
 
-async def test_cs23_a_tope_crudo_6001_no_normaliza_ni_calcula_tokens_y_6000_si(monkeypatch):
+async def test_cs23_a_tope_crudo_3201_no_normaliza_ni_calcula_tokens_y_3200_si(monkeypatch):
     llamadas = {"norm": 0, "tokens": 0}
     o_norm, o_tokens = ai_explain._normalize_layout, ai_rewrite.protected_tokens
 
@@ -1273,8 +1273,8 @@ async def test_cs23_a_tope_crudo_6001_no_normaliza_ni_calcula_tokens_y_6000_si(m
 
     monkeypatch.setattr(ai_explain, "_normalize_layout", norm_spy)
     monkeypatch.setattr(ai_rewrite, "protected_tokens", tokens_spy)
-    exacto = ("x" * 5999) + "."
-    assert len(exacto) == 6000
+    exacto = ("x" * 3199) + "."
+    assert len(exacto) == 3200
     assert await ai_explain._fetch_explanation(
         **_fetch_kwargs(http_client=_client_with_handler(_ok_handler(exacto)))
     ) == exacto

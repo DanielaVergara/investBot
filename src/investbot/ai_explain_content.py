@@ -52,7 +52,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones por qué el veredicto (barata/cara/sin "
-            "datos) salió así para este ticker, usando SOLO los datos del JSON."
+            "datos) salió así para este ticker."
         ),
     ),
     "vf": QuestionSpec(
@@ -61,7 +61,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué significa el rango de Valor Justo "
             "estimado para esta empresa y cómo se compara con el precio actual, "
-            "para el escenario elegido, usando SOLO los datos del JSON."
+            "para el escenario elegido."
         ),
     ),
     "gra": QuestionSpec(
@@ -69,8 +69,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué significa el resultado del modelo "
-            "Graham (EPS) para este ticker en los 3 escenarios, usando SOLO los "
-            "datos del JSON."
+            "Graham (EPS) para este ticker en los 3 escenarios."
         ),
     ),
     "dcf": QuestionSpec(
@@ -79,7 +78,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué significa el resultado del modelo "
             "DCF (flujo de caja descontado) para este ticker en los 3 "
-            "escenarios, usando SOLO los datos del JSON."
+            "escenarios."
         ),
     ),
     "mul": QuestionSpec(
@@ -87,8 +86,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué significa el resultado del modelo "
-            "de Múltiplos para este ticker en los 3 escenarios, usando SOLO los "
-            "datos del JSON."
+            "de Múltiplos para este ticker en los 3 escenarios."
         ),
     ),
     "rat": QuestionSpec(
@@ -96,8 +94,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué dicen los ratios clave (liquidez, "
-            "margen bruto, PER, P/S) de este ticker, usando SOLO los datos del "
-            "JSON."
+            "margen bruto, PER, P/S) de este ticker."
         ),
     ),
     "pil": QuestionSpec(
@@ -106,7 +103,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué son los 4 pilares de \"buena "
             "empresa\" evaluados y cuáles cumplió o no cumplió este ticker en "
-            "particular, usando SOLO los datos del JSON."
+            "particular."
         ),
     ),
     "ren": QuestionSpec(
@@ -114,8 +111,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_NARRATIVA,
         pregunta_narrativa=(
             "Explicá en 2 a 4 oraciones qué dicen el ROE, la deuda y los "
-            "dividendos de este ticker sobre su rentabilidad, usando SOLO los "
-            "datos del JSON."
+            "dividendos de este ticker sobre su rentabilidad."
         ),
     ),
     "rsk": QuestionSpec(
@@ -123,7 +119,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones si este ticker encaja con el perfil de "
-            "riesgo guardado y por qué, usando SOLO los datos del JSON."
+            "riesgo guardado y por qué."
         ),
     ),
     "mom": QuestionSpec(
@@ -131,8 +127,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué dice el momentum de precio (y el "
-            "VIX si está disponible) sobre este ticker, usando SOLO los datos "
-            "del JSON."
+            "VIX si está disponible) sobre este ticker."
         ),
     ),
     "cmp": QuestionSpec(
@@ -140,8 +135,7 @@ QUESTIONS_TEXTO_LIBRE: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones cómo se compara el PER de este ticker "
-            "con el de sus comparables del sector, usando SOLO los datos del "
-            "JSON."
+            "con el de sus comparables del sector."
         ),
     ),
     "evt": QuestionSpec("Eventos corporativos", VARIANT_DETERMINISTICO),
@@ -270,8 +264,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         pregunta_narrativa=(
             "Explicá en 2 a 4 oraciones qué modelos de los 5 (Altman Z-Score, "
             "Piotroski F-Score, Beneish M-Score, Magic Formula, Factores AQR) "
-            "fueron calculables para este ticker en particular y por qué, "
-            "usando SOLO los datos del JSON."
+            "fueron calculables para este ticker en particular y por qué, ."
         ),
     ),
     "alz": QuestionSpec(
@@ -279,8 +272,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide el Altman Z-Score y qué "
-            "significa el resultado de este ticker, usando SOLO los datos del "
-            "JSON."
+            "significa el resultado de este ticker."
         ),
     ),
     "azp": QuestionSpec(
@@ -289,7 +281,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide la variante Z'' del Altman "
             "Z-Score (para empresas asset-light) y qué significa el resultado "
-            "de este ticker, usando SOLO los datos del JSON."
+            "de este ticker."
         ),
     ),
     "pig": QuestionSpec(
@@ -306,8 +298,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué evalúan los criterios de "
-            "rentabilidad del Piotroski F-Score y cuáles cumplió este ticker, "
-            "usando SOLO los datos del JSON."
+            "rentabilidad del Piotroski F-Score y cuáles cumplió este ticker, ."
         ),
     ),
     "pia": QuestionSpec(
@@ -316,7 +307,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué evalúan los criterios de "
             "apalancamiento y liquidez del Piotroski F-Score y cuáles cumplió "
-            "este ticker, usando SOLO los datos del JSON."
+            "este ticker."
         ),
     ),
     "pie": QuestionSpec(
@@ -324,8 +315,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué evalúan los criterios de "
-            "eficiencia del Piotroski F-Score y cuáles cumplió este ticker, "
-            "usando SOLO los datos del JSON."
+            "eficiencia del Piotroski F-Score y cuáles cumplió este ticker, ."
         ),
     ),
     "ben": QuestionSpec(
@@ -342,8 +332,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide el ROIC de la Magic Formula "
-            "y qué significa el valor de este ticker, usando SOLO los datos "
-            "del JSON."
+            "y qué significa el valor de este ticker."
         ),
     ),
     "mge": QuestionSpec(
@@ -360,8 +349,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide el factor Value y qué "
-            "significa la etiqueta de este ticker, usando SOLO los datos del "
-            "JSON."
+            "significa la etiqueta de este ticker."
         ),
     ),
     "aqq": QuestionSpec(
@@ -369,8 +357,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide el factor Quality y qué "
-            "significa la etiqueta de este ticker, usando SOLO los datos del "
-            "JSON."
+            "significa la etiqueta de este ticker."
         ),
     ),
     "aqm": QuestionSpec(
@@ -378,8 +365,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide el factor Momentum y qué "
-            "significa la etiqueta de este ticker, usando SOLO los datos del "
-            "JSON."
+            "significa la etiqueta de este ticker."
         ),
     ),
     "aql": QuestionSpec(
@@ -387,8 +373,7 @@ QUESTIONS_AVANZADO: dict[str, QuestionSpec] = {
         VARIANT_DATO_Y_PASO_A_PASO,
         pregunta_paso_a_paso=(
             "Explicá en 2 a 4 oraciones qué mide el factor Low-vol y qué "
-            "significa la etiqueta de este ticker, usando SOLO los datos del "
-            "JSON."
+            "significa la etiqueta de este ticker."
         ),
     ),
 }

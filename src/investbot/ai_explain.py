@@ -2317,13 +2317,11 @@ _PROMPT_REGLA_4 = (
     "   a palabras normales. Tampoco uses emojis en el texto, salvo los encabezados.\n"
 )
 _PROMPT_COPIAR_VALORES = (
-    "(por ejemplo \"$1,234.56\", \"15.3%\", \"$2.5 mil millones\"): copialos\n"
-    "   exactamente como están, con su símbolo y sus decimales"
+    ": copialos exactamente como están en el JSON, con símbolo y decimales"
 )
 _PROMPT_CANTIDADES_CON_LETRAS = (
-    " No escribas cantidades con letras (\"el doble\", \"la mitad\", \"diez por\n"
-    "   ciento\"): comparar con palabras vagas sí, expresar una cantidad que no\n"
-    "   está en el JSON no."
+    " No expreses cantidades con letras (\"el doble\", \"la mitad\"): comparar"
+    " con palabras vagas sí, inventar una cifra no."
 )
 
 _PROMPT_EXPLAIN_PLANTILLA = (
@@ -2410,12 +2408,12 @@ SYSTEM_PROMPT_EXPLAIN = _armar_prompt(_PROMPT_EXPLAIN_PLANTILLA, SECTION_LABELS[
 # preguntas `dato_y_paso_a_paso`.
 SYSTEM_PROMPT_PASO_A_PASO = _armar_prompt(_PROMPT_PASO_A_PASO_PLANTILLA, SECTION_LABELS["paso_a_paso"])
 
-MAX_EXPLANATION_OUTPUT_TOKENS = 2048
+MAX_EXPLANATION_OUTPUT_TOKENS = 900  # display max ~1800 chars ≈ 450 tokens; 900 caps verbosity
 
 # --- Longitud (SDD Iter-2, 18.4) --------------------------------------------
 _MAX_RESPUESTA_CHARS = 1800
 _MIN_RESPUESTA_CHARS = 400
-_MAX_RAW_CHARS = 6000
+_MAX_RAW_CHARS = 3200  # 2× display max; 6000 was excessive
 _TELEGRAM_LIMIT = 4096  # propio: un test lo iguala a `query_handler.TELEGRAM_MESSAGE_LIMIT`
 _MARGEN_TELEGRAM = 100
 _NOTA_ACORTADA = "(explicación acortada por el largo del mensaje)"
