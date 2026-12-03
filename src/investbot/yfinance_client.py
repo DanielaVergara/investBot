@@ -177,6 +177,7 @@ _BALANCE_MAP = {
 
 _CASHFLOW_MAP = {
     "Operating Cash Flow": "operatingCashFlow",
+    "Cash Flow From Continuing Operating Activities": "operatingCashFlow",  # alias IFRS (ej. ASML)
     "Capital Expenditure": "capitalExpenditure",
     "Free Cash Flow": "freeCashFlow",
 }

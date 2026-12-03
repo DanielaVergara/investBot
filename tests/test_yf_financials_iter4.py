@@ -654,3 +654,30 @@ def test_ca_yf4_20_df_7_columnas_devuelve_exactamente_5():
     assert result is not None
     assert len(result.income) == 5
     assert result.income[0]["revenue"] == 100e9
+
+
+# ---------------------------------------------------------------------------
+# CA-YF4-22: alias IFRS — cashflow sin "Operating Cash Flow" pero con
+#             "Cash Flow From Continuing Operating Activities"
+# ---------------------------------------------------------------------------
+
+
+def _cashflow_df_ifrs(*, n_cols: int = 3) -> pd.DataFrame:
+    cols = PERIODS[:n_cols]
+    rows = {}
+    for col in cols:
+        rows[col] = {
+            "Cash Flow From Continuing Operating Activities": 25_000_000_000.0,
+            "Capital Expenditure": -5_000_000_000.0,
+            "Free Cash Flow": 20_000_000_000.0,
+        }
+    return pd.DataFrame(rows)
+
+
+def test_ca_yf4_22_cashflow_alias_ifrs():
+    """Empresa IFRS (ej. ASML): cashflow sin 'Operating Cash Flow', solo alias."""
+    ticker_mock = _make_ticker_mock(cashflow=_cashflow_df_ifrs())
+    with patch("investbot.yfinance_client.yf.Ticker", return_value=ticker_mock):
+        result = get_financials("ASML")
+    assert result is not None, "debe encontrar operatingCashFlow via alias IFRS"
+    assert result.cashflow[0]["operatingCashFlow"] == 25_000_000_000.0
